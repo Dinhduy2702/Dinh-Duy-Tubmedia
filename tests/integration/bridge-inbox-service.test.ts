@@ -38,7 +38,9 @@ afterEach(async () => {
       // ignore
     }
   }
-  await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  await Promise.all(
+    roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  );
 });
 
 const fastResource: ResourceProfile = {

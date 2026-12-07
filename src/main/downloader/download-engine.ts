@@ -1893,27 +1893,51 @@ export class DownloadEngine {
     let cookieOutcome: CookieRunOutcome = 'aborted';
     let result: Awaited<ReturnType<ProcessManager['run']>>;
     try {
-      result = await this.processes.run({
-        jobId: job.id,
-        projectId: project.id,
-        tool: 'yt-dlp',
-        executablePath: ytdlp.executablePath,
-        // --ignore-config đứng đầu, URL đứng cuối sau "--": URL không bao giờ bị hiểu là tùy chọn.
-        args: buildSafeYtDlpArguments(args, source.originalUrl),
-        priority: resource.processPriority,
-        timeoutMs: 48 * 60 * 60 * 1000,
-        signal,
-        onStdoutLine: parseLine,
-        onStderrLine: parseLine
-      });
+      const ytdlpExecutablePath = ytdlp.executablePath;
+      const runYtDlp = (args: string[]) =>
+        this.processes.run({
+          jobId: job.id,
+          projectId: project.id,
+          tool: 'yt-dlp',
+          executablePath: ytdlpExecutablePath,
+          // --ignore-config đứng đầu, URL đứng cuối sau "--": URL không bao giờ bị hiểu là tùy chọn.
+          args: buildSafeYtDlpArguments(args, source.originalUrl),
+          priority: resource.processPriority,
+          timeoutMs: 48 * 60 * 60 * 1000,
+          signal,
+          onStdoutLine: parseLine,
+          onStderrLine: parseLine
+        });
+      result = await runYtDlp(args);
       // 2026-10-27: chặn chống bot ("not a bot") KHÔNG phải lỗi cookie → vẫn ghi ngược cookie YouTube vừa xoay vòng trong lượt
       // này. Trước đây bỏ bản xoay vòng đi, lượt sau dùng bản cũ — dễ khiến YouTube thu hồi phiên thật.
       const runFailure = result.code === 0 ? null : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`);
+      // BUG #3: Khi video YouTube công khai (chưa gắn cookie) gặp bot_check ở client mặc định,
+      // thử 1 lượt fallback không cookie bằng tổ hợp client hợp pháp + deno sạch trước khi đụng cookie (có thể đã hỏng).
+      if (
+        result.code !== 0 &&
+        !signal.aborted &&
+        !attachConfiguredCookies &&
+        source.platform === 'youtube' &&
+        runFailure?.subtype === 'bot_check'
+      ) {
+        this.logger.info(
+          'download',
+          'YOUTUBE_PUBLIC_CLIENT_FALLBACK',
+          'YouTube tạm chặn ở client mặc định; thử thêm 1 lượt không cookie bằng player_client dự phòng hợp pháp + deno trước khi dùng cookies.',
+          { jobId: job.id, projectId: project.id }
+        );
+        const fallbackResult = await runYtDlp([...args, '--extractor-args', 'youtube:player_client=tv,android_vr,mweb']);
+        if (fallbackResult.code === 0 && finalPath) {
+          result = fallbackResult;
+        }
+      }
+      const effectiveFailure = result.code === 0 ? null : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`);
       cookieOutcome = signal.aborted
         ? 'aborted'
         : result.code === 0
           ? 'success'
-          : runFailure?.category === 'authentication' && runFailure.subtype !== 'bot_check'
+          : effectiveFailure?.category === 'authentication' && effectiveFailure.subtype !== 'bot_check'
             ? 'cookie-failure'
             : 'other-failure';
     } finally {

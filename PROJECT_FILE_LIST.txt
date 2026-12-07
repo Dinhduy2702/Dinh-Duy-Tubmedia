@@ -552,6 +552,7 @@ tests/fixtures/ytdlp-formats/KBMTSf8_-K4.json
 tests/fixtures/ytdlp-formats/xXUk_wQr0WI.json
 tests/integration/auto-resource-profile-duplicates.test.ts
 tests/integration/bridge-inbox-service.test.ts
+tests/integration/cookie-circuit-rate-limit-bridge-v182.test.ts
 tests/integration/cookie-jar-concurrent-rotation.test.ts
 tests/integration/cookie-jar-safety.test.ts
 tests/integration/cookie-jar-stale-cleanup.test.ts
@@ -633,6 +634,7 @@ tests/unit/audio-presence.test.ts
 tests/unit/auto-error-report.test.ts
 tests/unit/backup-restore-hardening-v180.test.ts
 tests/unit/batch-error-aggregation-r18.test.ts
+tests/unit/batch-resilience-and-pacing-v182.test.ts
 tests/unit/brand-layout.test.ts
 tests/unit/brand-logo.test.ts
 tests/unit/bridge-contract-v180.test.ts

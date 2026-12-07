@@ -66,6 +66,8 @@ export interface BridgeJobResult {
   total: number;
   succeeded: number;
   failed: number;
+  error_code?: string;
+  error?: string;
   items: BridgeJobResultItem[];
 }
 
@@ -73,6 +75,7 @@ export interface BridgeJobError {
   schema: typeof BRIDGE_ERROR_SCHEMA;
   job_id: string;
   status: 'failed';
+  error_code?: string;
   error: string;
   errors: string[];
   source_file: string;

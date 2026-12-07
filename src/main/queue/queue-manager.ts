@@ -356,6 +356,18 @@ export class QueueManager {
   private startupDone = false;
   private cookieJar: CookieJarStore | null = null;
   private readonly jobSettledListeners = new Set<() => void>();
+  /** BUG #1 (1.8.2): mạch ngắt theo nền tảng khi cookies đã xác nhận hết hạn/xoay — tránh bắn tiếp hàng chục request hỏng. */
+  private readonly expiredCookieCircuit = new Map<
+    string,
+    { identity: string; message: string; fingerprint: CookieFingerprint | null; rotated: boolean }
+  >();
+  /** BUG #3 (1.8.2): mốc thời gian các video tải thành công gần đây theo nền tảng (cửa sổ 30 phút) để tự giãn nhịp lô lớn. */
+  private readonly recentPlatformCompletions = new Map<string, number[]>();
+
+  public clearCookieCircuit(platform?: string): void {
+    if (platform) this.expiredCookieCircuit.delete(platform);
+    else this.expiredCookieCircuit.clear();
+  }
 
   public onJobSettled(listener: () => void): () => void {
     this.jobSettledListeners.add(listener);
@@ -1497,6 +1509,25 @@ export class QueueManager {
     return count;
   }
 
+  private recordPlatformCompletion(platform: string, now: number): void {
+    const windowMs = 30 * 60_000;
+    const history = (this.recentPlatformCompletions.get(platform) ?? []).filter((ts) => now - ts <= windowMs);
+    history.push(now);
+    this.recentPlatformCompletions.set(platform, history);
+  }
+
+  private recentCompletionsOfPlatform(platform: string, now: number): number {
+    const windowMs = 30 * 60_000;
+    const existing = this.recentPlatformCompletions.get(platform);
+    if (!existing || existing.length === 0) return 0;
+    const fresh = existing.filter((ts) => now - ts <= windowMs);
+    if (fresh.length !== existing.length) {
+      if (fresh.length === 0) this.recentPlatformCompletions.delete(platform);
+      else this.recentPlatformCompletions.set(platform, fresh);
+    }
+    return fresh.length;
+  }
+
   private platformPacingContext(job: QueueJob): DownloadPacingContext {
     const platform = this.downloadPlatformOf(job);
     if (!platform) return { samePlatformActive: 1, rateLimitStrikes: 0 };
@@ -1505,7 +1536,23 @@ export class QueueManager {
       if (this.holdsDownloadSlot(entry.job) && this.downloadPlatformOf(entry.job) === platform) samePlatformActive += 1;
     }
     if (!this.active.has(job.id)) samePlatformActive += 1;
-    return { samePlatformActive: Math.max(1, samePlatformActive), rateLimitStrikes: this.rateLimits.strikesOf(platform) };
+    const now = Date.now();
+    let samePlatformQueued = 0;
+    for (const entry of this.repo.listUnfinished()) {
+      if (
+        entry.type === 'download' &&
+        (entry.status === 'pending' || entry.status === 'downloading' || entry.status === 'retrying') &&
+        this.downloadPlatformOf(entry) === platform
+      ) {
+        samePlatformQueued += 1;
+      }
+    }
+    return {
+      samePlatformActive: Math.max(1, samePlatformActive),
+      rateLimitStrikes: this.rateLimits.strikesOf(platform),
+      samePlatformQueued: Math.max(samePlatformActive, samePlatformQueued),
+      recentPlatformCompletions: this.recentCompletionsOfPlatform(platform, now)
+    };
   }
   private downloadPlatformOf(job: QueueJob): string | null {
     const url = typeof job.input.url === 'string' ? job.input.url : null;
@@ -1556,6 +1603,7 @@ export class QueueManager {
         ...(job.projectId ? { projectId: job.projectId } : {}),
         metadata: { platform, strikes: outcome.strikes }
       });
+      this.pausePendingJobsForStoppedPlatform(platform, job.id, stoppedMessage);
       return { handled: false, message: stoppedMessage };
     }
     const waitingStage = `Đang chờ do giới hạn ${label}`;
@@ -1927,12 +1975,56 @@ export class QueueManager {
           [...this.active.values()].filter(
             (entry) => this.holdsDownloadSlot(entry.job) && this.downloadPlatformOf(entry.job) === platform
           ).length;
+        // BUG #1 (1.8.2): nếu mạch COOKIES_EXPIRED đang mở cho nền tảng này → ngắt mạch ngay, không bắn thêm request bằng cookie hỏng.
+        if (platform && this.expiredCookieCircuit.has(platform)) {
+          const circuit = this.expiredCookieCircuit.get(platform)!;
+          const paused = this.repo.update(
+            job.id,
+            {
+              status: 'paused',
+              errorCode: 'COOKIES_EXPIRED',
+              errorMessage: circuit.message,
+              finishedAt: null,
+              speed: null,
+              etaSeconds: null
+            },
+            this.pauseResumeInput(job, {
+              cookieFailureConfirmed: true,
+              cookieRetryRequested: true,
+              cookieBlockedFingerprint: circuit.fingerprint
+            })
+          );
+          this.emitProgress(paused);
+          stateChanged = true;
+          continue;
+        }
         // Hướng A 429: trần riêng theo nền tảng trên toàn ứng dụng (YouTube 6), cả làn ghép.
         const platformCap = platformDownloadCap(platform);
         if (platformCap !== null && activeOfPlatform() >= platformCap) continue;
         // Hướng B 429: nền tảng đang nghỉ (hoặc đang tăng dần lại) thì không bắt đầu video mới của nó ở BẤT KỲ danh sách nào.
         if (this.rateLimits.hasAny()) {
           if (platform) {
+            if (this.rateLimits.isStopped(platform)) {
+              // BUG #2A (1.8.2): nền tảng đã dừng hẳn vì hết vòng chờ 429 → chuyển job pending sang paused thay vì để kẹt pending vĩnh viễn.
+              const stoppedMsg =
+                `${rateLimitPlatformLabel(platform)} vẫn đang giới hạn yêu cầu sau khi Tubmedia đã tự thử lại nhiều vòng. ` +
+                'Tác vụ được tạm dừng an toàn để không gửi thêm yêu cầu; hãy xác minh trên trình duyệt rồi nhấn Tiếp tục.';
+              const paused = this.repo.update(
+                job.id,
+                {
+                  status: 'paused',
+                  errorCode: 'SOURCE_RATE_LIMITED',
+                  errorMessage: stoppedMsg,
+                  finishedAt: null,
+                  speed: null,
+                  etaSeconds: null
+                },
+                this.pauseResumeInput(job)
+              );
+              this.emitProgress(paused);
+              stateChanged = true;
+              continue;
+            }
             const allowed = this.rateLimits.canStart(platform, activeOfPlatform(), Date.now());
             for (const resumed of this.rateLimits.takeResumed()) {
               this.logger.info(
@@ -2659,6 +2751,92 @@ export class QueueManager {
     }
   }
 
+  /**
+   * BUG #1 (1.8.2): Ngay khi job đầu tiên xác nhận COOKIES_EXPIRED cho một nền tảng, ngắt mạch ngay
+   * toàn bộ các job tải đang chờ cùng nền tảng sang paused để không bắn hàng chục request bằng cookie hỏng.
+   */
+  private tripCookieExpiredCircuit(
+    triggerJob: QueueJob,
+    platform: string,
+    message: string,
+    fingerprint: CookieFingerprint | null
+  ): number {
+    let pausedCount = 0;
+    const touchedProjects = new Set<string>();
+    for (const candidate of this.repo.listUnfinished()) {
+      if (candidate.id === triggerJob.id || candidate.type !== 'download') continue;
+      if (candidate.status !== 'pending' && candidate.status !== 'retrying') continue;
+      if (this.active.has(candidate.id)) continue;
+      if (this.downloadPlatformOf(candidate) !== platform) continue;
+      const paused = this.repo.update(
+        candidate.id,
+        {
+          status: 'paused',
+          errorCode: 'COOKIES_EXPIRED',
+          errorMessage: message,
+          finishedAt: null,
+          speed: null,
+          etaSeconds: null
+        },
+        this.pauseResumeInput(candidate, {
+          cookieFailureConfirmed: true,
+          cookieRetryRequested: true,
+          cookieBlockedFingerprint: fingerprint
+        })
+      );
+      this.emitProgress(paused);
+      pausedCount += 1;
+      if (candidate.projectId) touchedProjects.add(candidate.projectId);
+    }
+    for (const projectId of touchedProjects) {
+      this.syncProjectStatus(projectId);
+    }
+    if (pausedCount > 0) {
+      this.logger.warn(
+        'queue',
+        'COOKIE_CIRCUIT_TRIPPED',
+        `Đã ngắt mạch tạm dừng ngay ${pausedCount} video ${rateLimitPlatformLabel(platform)} đang chờ để tránh gửi thêm yêu cầu bằng cookies đã hết hạn.`,
+        {
+          jobId: triggerJob.id,
+          ...(triggerJob.projectId ? { projectId: triggerJob.projectId } : {}),
+          metadata: { platform, pausedPendingJobs: pausedCount }
+        }
+      );
+    }
+    return pausedCount;
+  }
+
+  /**
+   * BUG #2A (1.8.2): Khi nền tảng hết số vòng tự thử SOURCE_RATE_LIMITED (stopped),
+   * tạm dừng mọi job tải đang pending của nền tảng đó ở các dự án khác thay vì để kẹt pending vĩnh viễn.
+   */
+  private pausePendingJobsForStoppedPlatform(platform: string, triggerJobId: string, message: string): void {
+    const touchedProjects = new Set<string>();
+    for (const candidate of this.repo.listUnfinished()) {
+      if (candidate.id === triggerJobId || candidate.type !== 'download') continue;
+      if (candidate.status !== 'pending' && candidate.status !== 'retrying') continue;
+      if (this.active.has(candidate.id)) continue;
+      if (this.downloadPlatformOf(candidate) !== platform) continue;
+      const paused = this.repo.update(
+        candidate.id,
+        {
+          status: 'paused',
+          errorCode: 'SOURCE_RATE_LIMITED',
+          errorMessage: message,
+          finishedAt: null,
+          speed: null,
+          etaSeconds: null
+        },
+        this.pauseResumeInput(candidate)
+      );
+      this.emitProgress(paused);
+      if (candidate.projectId) touchedProjects.add(candidate.projectId);
+    }
+    for (const projectId of touchedProjects) {
+      this.syncProjectStatus(projectId);
+    }
+  }
+
   private async openCircuitAfterRepeatedFailure(job: QueueJob, message: string): Promise<boolean> {
     if (!job.projectId) return false;
     const now = Date.now();
@@ -2888,6 +3066,10 @@ export class QueueManager {
             const platform = this.downloadPlatformOf(job);
             if (platform) this.rateLimits.recordSuccess(platform);
           }
+          if (!result.skipped) {
+            const platform = this.downloadPlatformOf(job);
+            if (platform) this.recordPlatformCompletion(platform, Date.now());
+          }
           break;
         }
         case 'clip':
@@ -3061,7 +3243,20 @@ export class QueueManager {
               : {}
           )
         );
-        if (!cookieBlocking) await this.pauseProjectForBlockingError(job, code, message);
+        if (!cookieBlocking) {
+          await this.pauseProjectForBlockingError(job, code, message);
+        } else if (code === 'COOKIES_EXPIRED' && job.type === 'download') {
+          const platform = this.downloadPlatformOf(job);
+          if (platform) {
+            this.expiredCookieCircuit.set(platform, {
+              identity: cookieNoticeIdentityOf(cookieFingerprint),
+              message: pausedMessage,
+              fingerprint: cookieFingerprint,
+              rotated: appError.details?.failureSubtype === 'cookies_invalid'
+            });
+            this.tripCookieExpiredCircuit(job, platform, pausedMessage, cookieFingerprint);
+          }
+        }
         this.emitProgress(paused);
         this.notifyBlockingError(
           code,
@@ -3802,6 +3997,12 @@ export class QueueManager {
     }
     this.clearBlockingNoticeKeys(projectId, true);
     this.repeatedFailures.delete(projectId);
+    // BUG #1: người dùng chủ động Tiếp tục danh sách → đóng lại mạch COOKIES_EXPIRED cho các nền tảng trong danh sách.
+    for (const job of projectJobs) {
+      if (job.type !== 'download') continue;
+      const platform = this.downloadPlatformOf(job);
+      if (platform && isCookieBlockingCode(job.errorCode)) this.expiredCookieCircuit.delete(platform);
+    }
     // Hướng B 429: người dùng đã xác minh và bấm Tiếp tục sau khi Tubmedia dừng hẳn → bỏ trạng thái dừng của nền tảng.
     for (const job of projectJobs) {
       if (job.type !== 'download' || job.errorCode !== 'SOURCE_RATE_LIMITED') continue;
@@ -3962,10 +4163,13 @@ export class QueueManager {
         );
       }
     }
-    // #14: mở khóa giới hạn nền tảng (rateLimits) cho nền tảng của tác vụ tải khi người dùng chủ động Tiếp tục.
-    if (current.type === 'download' && this.rateLimits.hasAny()) {
+    // #14: mở khóa giới hạn nền tảng (rateLimits) và mạch COOKIES_EXPIRED khi người dùng chủ động Tiếp tục.
+    if (current.type === 'download') {
       const platform = this.downloadPlatformOf(current);
-      if (platform) this.rateLimits.clear(platform);
+      if (platform) {
+        if (this.rateLimits.hasAny()) this.rateLimits.clear(platform);
+        if (isCookieBlockingCode(current.errorCode)) this.expiredCookieCircuit.delete(platform);
+      }
     }
     this.clearBlockingNoticeKeys(current.projectId, true);
     if (current.projectId) this.repeatedFailures.delete(current.projectId);
@@ -4045,6 +4249,7 @@ export class QueueManager {
       if (trigger === 'cookies-saved') this.projects.setStatus(projectId, 'active');
     }
     if (resumed > 0) {
+      this.expiredCookieCircuit.clear();
       if (trigger === 'cookies-saved') {
         this.logger.info(
           'cookies',

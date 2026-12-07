@@ -31,6 +31,10 @@ export interface DownloadPacingContext {
   concurrentFragments?: number;
   /** V11: giới hạn băng thông đã chia theo số luồng tải thực tế để không vượt tổng giới hạn người dùng đặt. */
   rateLimit?: string;
+  /** BUG #3 (1.8.2): tổng số video cùng nền tảng đang chờ/chạy trên hàng đợi để tự giãn nhịp cho lô lớn 25–45 video. */
+  samePlatformQueued?: number;
+  /** BUG #3 (1.8.2): số video cùng nền tảng vừa tải xong trong cửa sổ 30 phút gần đây để bảo vệ IP khi tải liên tiếp. */
+  recentPlatformCompletions?: number;
 }
 
 const MIN_SPLIT_RATE_LIMIT_KB = 50;
@@ -61,14 +65,27 @@ export function splitRateLimitPerStream(
 
 /** Nghỉ ~1 s giữa các yêu cầu và 1–3 s trước mỗi lần tải khi từ 2 video cùng nền tảng tải song song. */
 const BUSY_SLEEP_ARGS = ['--sleep-requests', '1', '--sleep-interval', '1', '--max-sleep-interval', '3'] as const;
+/** Lô lớn (>= 15 video chờ hoặc đã tải gần đây): tự giãn nhịp nhẹ kể cả khi chạy 1 luồng để giảm dính bot-check/429. */
+const LARGE_BATCH_SLEEP_ARGS = ['--sleep-requests', '1.5', '--sleep-interval', '2', '--max-sleep-interval', '5'] as const;
+/** Đã tải liên tiếp >= 40 video trong 30 phút gần đây: giãn nhịp thêm để bảo vệ IP máy edit. */
+const HEAVY_BATCH_SLEEP_ARGS = ['--sleep-requests', '2', '--sleep-interval', '2', '--max-sleep-interval', '6'] as const;
 /** Nền tảng vừa dính 429: nghỉ lâu hơn (2 s giữa các yêu cầu, 3–8 s trước mỗi lần tải), kể cả với một video lẻ. */
 const AFTER_RATE_LIMIT_SLEEP_ARGS = ['--sleep-requests', '2', '--sleep-interval', '3', '--max-sleep-interval', '8'] as const;
+
+const LARGE_BATCH_THRESHOLD = 15;
+const HEAVY_BATCH_COMPLETIONS_THRESHOLD = 40;
 
 /** Tham số giãn nhịp thêm cho yt-dlp; [] = không nghỉ (một video lẻ, link trực tiếp hoặc chưa rõ nền tảng). */
 export function downloadPacingArgs(platform: string | null, context: DownloadPacingContext | undefined): string[] {
   if (!platform || !PACED_PLATFORMS.has(platform)) return [];
   const active = Math.max(1, Math.trunc(context?.samePlatformActive ?? 1));
   const strikes = Math.max(0, Math.trunc(context?.rateLimitStrikes ?? 0));
+  const queued = Math.max(0, Math.trunc(context?.samePlatformQueued ?? 0));
+  const recentCompletions = Math.max(0, Math.trunc(context?.recentPlatformCompletions ?? 0));
   if (strikes > 0) return [...AFTER_RATE_LIMIT_SLEEP_ARGS];
+  if (recentCompletions >= HEAVY_BATCH_COMPLETIONS_THRESHOLD) return [...HEAVY_BATCH_SLEEP_ARGS];
+  if (queued >= LARGE_BATCH_THRESHOLD || recentCompletions >= LARGE_BATCH_THRESHOLD) {
+    return [...LARGE_BATCH_SLEEP_ARGS];
+  }
   return active >= 2 ? [...BUSY_SLEEP_ARGS] : [];
 }

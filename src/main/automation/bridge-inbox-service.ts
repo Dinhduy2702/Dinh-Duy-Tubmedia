@@ -184,6 +184,27 @@ export function parseAndValidateBridgeRequest(
 }
 
 const TERMINAL_JOB_STATUSES = new Set<QueueJob['status']>(['completed', 'skipped', 'failed', 'cancelled']);
+const BRIDGE_BLOCKING_PAUSE_CODES = new Set<string>([
+  'COOKIES_EXPIRED',
+  'AUTHENTICATION_REQUIRED',
+  'BROWSER_COOKIE_DATABASE_LOCKED',
+  'SOURCE_RATE_LIMITED',
+  'DISK_FULL',
+  'PERMISSION_DENIED',
+  'TOOL_NOT_FOUND',
+  'TOOL_HEALTH_CHECK_FAILED',
+  'NETWORK_CIRCUIT_OPEN'
+]);
+const DEFAULT_BRIDGE_MAX_RATE_LIMIT_WAIT_MS = 5 * 60_000;
+
+function pickPrimaryBridgeErrorCode(jobs: QueueJob[]): string | undefined {
+  const codes = jobs
+    .map((job) => job.errorCode)
+    .filter((code): code is string => typeof code === 'string' && code.length > 0);
+  if (codes.includes('COOKIES_EXPIRED')) return 'COOKIES_EXPIRED';
+  if (codes.includes('SOURCE_RATE_LIMITED')) return 'SOURCE_RATE_LIMITED';
+  return codes[0];
+}
 
 async function writeJsonAtomic(targetPath: string, payload: unknown): Promise<void> {
   await mkdir(dirname(targetPath), { recursive: true });
@@ -229,16 +250,20 @@ export interface BridgeInboxOptions {
   bridgeDir?: string;
   allowedOutputRoot?: string;
   pollIntervalMs?: number;
+  /** Thời gian tối đa Bridge chờ nền tảng đang cooldown SOURCE_RATE_LIMITED trước khi chốt biên lai lỗi/partial (mặc định 5 phút). */
+  maxRateLimitWaitMs?: number;
 }
 
 export class BridgeInboxService {
   public readonly bridgePaths: BridgePaths;
   private readonly pollIntervalMs: number;
+  private readonly maxRateLimitWaitMs: number;
   private pollTimer: NodeJS.Timeout | null = null;
   private reconcileTimer: NodeJS.Timeout | null = null;
   private unsubscribeQueue: (() => void) | null = null;
   private inFlightPoll: Promise<void> | null = null;
   private hasActiveProcessing = false;
+  private readonly rateLimitBlockedSince = new Map<string, number>();
   private stopped = false;
   private available = false;
 
@@ -251,6 +276,7 @@ export class BridgeInboxService {
       ...(options.allowedOutputRoot ? { allowedOutputRoot: options.allowedOutputRoot } : {})
     });
     this.pollIntervalMs = Math.max(250, options.pollIntervalMs ?? BRIDGE_POLL_INTERVAL_MS);
+    this.maxRateLimitWaitMs = Math.max(50, options.maxRateLimitWaitMs ?? DEFAULT_BRIDGE_MAX_RATE_LIMIT_WAIT_MS);
   }
 
   public async start(): Promise<void> {
@@ -574,6 +600,7 @@ export class BridgeInboxService {
 
       const jobs = this.deps.queue.list(project.id);
       if (jobs.length === 0) {
+        this.rateLimitBlockedSince.delete(request.job_id);
         await this.writeFailedRecord(request.job_id, fileName, [
           'Tất cả tác vụ của lệnh Bridge đã bị xóa khỏi hàng đợi.'
         ]);
@@ -582,10 +609,54 @@ export class BridgeInboxService {
       }
 
       const allTerminal = jobs.every((job) => TERMINAL_JOB_STATUSES.has(job.status));
+      let blockedErrorCode: string | undefined;
       if (!allTerminal) {
-        remainingProcessing += 1;
-        continue;
+        const nonTerminal = jobs.filter((job) => !TERMINAL_JOB_STATUSES.has(job.status));
+        const hasActiveRunning = nonTerminal.some(
+          (job) => job.status !== 'pending' && job.status !== 'paused'
+        );
+        const allPausedByBlockingError =
+          nonTerminal.length > 0 &&
+          nonTerminal.every(
+            (job) =>
+              job.status === 'paused' &&
+              typeof job.errorCode === 'string' &&
+              BRIDGE_BLOCKING_PAUSE_CODES.has(job.errorCode)
+          );
+
+        if (allPausedByBlockingError) {
+          blockedErrorCode = pickPrimaryBridgeErrorCode(nonTerminal);
+        } else if (!hasActiveRunning && nonTerminal.every((job) => job.status === 'pending' || job.status === 'paused')) {
+          const now = Date.now();
+          const rateWaits = this.deps.queue.rateLimitWaits();
+          const hasRateLimitBlock =
+            nonTerminal.some((job) => job.errorCode === 'SOURCE_RATE_LIMITED') ||
+            rateWaits.some((state) => state.stopped || (state.resumeAt !== null && now < state.resumeAt));
+          const hasStoppedRateLimit = rateWaits.some((state) => state.stopped);
+
+          if (hasRateLimitBlock) {
+            const firstBlockedAt = this.rateLimitBlockedSince.get(request.job_id) ?? now;
+            this.rateLimitBlockedSince.set(request.job_id, firstBlockedAt);
+            if (hasStoppedRateLimit || now - firstBlockedAt >= this.maxRateLimitWaitMs) {
+              // BUG #2B: Quá ngưỡng chờ SOURCE_RATE_LIMITED hoặc nền tảng đã stopped → dừng dự án Bridge & trả biên lai lỗi/partial ngay.
+              await this.deps.queue.pauseProject(project.id).catch(() => undefined);
+              blockedErrorCode = 'SOURCE_RATE_LIMITED';
+            } else {
+              remainingProcessing += 1;
+              continue;
+            }
+          } else {
+            this.rateLimitBlockedSince.delete(request.job_id);
+            remainingProcessing += 1;
+            continue;
+          }
+        } else {
+          this.rateLimitBlockedSince.delete(request.job_id);
+          remainingProcessing += 1;
+          continue;
+        }
       }
+      this.rateLimitBlockedSince.delete(request.job_id);
 
       const items = this.deps.input.list(project.id);
       const jobBySourceId = new Map<string, QueueJob>();
@@ -622,7 +693,13 @@ export class BridgeInboxService {
               };
         }
         const fallbackError =
-          matchedJob.status === 'cancelled' ? 'Tác vụ đã bị hủy bởi người dùng.' : 'Tải thất bại.';
+          matchedJob.status === 'cancelled'
+            ? 'Tác vụ đã bị hủy bởi người dùng.'
+            : blockedErrorCode === 'COOKIES_EXPIRED'
+              ? 'Cookies YouTube đã hết hạn hoặc bị xoay.'
+              : blockedErrorCode === 'SOURCE_RATE_LIMITED'
+                ? 'Nguồn đang giới hạn yêu cầu (SOURCE_RATE_LIMITED).'
+                : 'Tải thất bại.';
         return {
           url,
           status: 'error',
@@ -635,12 +712,14 @@ export class BridgeInboxService {
       const failed = resultItems.length - succeeded;
       const overallStatus: BridgeJobResult['status'] =
         failed === 0 ? 'completed' : succeeded > 0 ? 'partial' : 'failed';
+      const primaryErrorCode = blockedErrorCode ?? pickPrimaryBridgeErrorCode(jobs);
 
       if (overallStatus === 'failed') {
         const itemErrors = resultItems
           .map((item) => (item.error ? `${item.url}: ${item.error}` : `${item.url}: Tải thất bại.`))
           .slice(0, 20);
         await this.writeFailedRecord(request.job_id, fileName, itemErrors, {
+          ...(primaryErrorCode ? { error_code: primaryErrorCode } : {}),
           requester: request.requester,
           output_dir: resolvedOutputDir,
           project_id: project.id,
@@ -653,12 +732,13 @@ export class BridgeInboxService {
         this.deps.logger.warn(
           'bridge',
           'BRIDGE_JOB_FAILED',
-          `Lệnh Bridge ${request.job_id} thất bại toàn bộ (0/${resultItems.length} thành công).`,
+          `Lệnh Bridge ${request.job_id} thất bại toàn bộ (0/${resultItems.length} thành công${primaryErrorCode ? `, mã ${primaryErrorCode}` : ''}).`,
           {
             projectId: project.id,
             metadata: {
               jobId: request.job_id,
               status: overallStatus,
+              ...(primaryErrorCode ? { errorCode: primaryErrorCode } : {}),
               succeeded: 0,
               failed
             }
@@ -667,6 +747,10 @@ export class BridgeInboxService {
         continue;
       }
 
+      const partialErrorSummary =
+        overallStatus === 'partial'
+          ? resultItems.find((item) => item.status === 'error')?.error ?? undefined
+          : undefined;
       const resultPayload: BridgeJobResult = {
         schema: BRIDGE_RESULT_SCHEMA,
         job_id: request.job_id,
@@ -679,6 +763,8 @@ export class BridgeInboxService {
         total: resultItems.length,
         succeeded,
         failed,
+        ...(overallStatus === 'partial' && primaryErrorCode ? { error_code: primaryErrorCode } : {}),
+        ...(partialErrorSummary ? { error: partialErrorSummary } : {}),
         items: resultItems
       };
 
