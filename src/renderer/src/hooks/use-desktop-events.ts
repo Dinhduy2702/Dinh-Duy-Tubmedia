@@ -52,10 +52,27 @@ export function useDesktopEvents(): void {
       logTimer = window.setTimeout(flushLogs, document.hidden ? 1_000 : LOG_FLUSH_MS);
     };
 
+    let projectRefreshInFlight = false;
+    const attemptedUnknownProjectIds = new Set<string>();
     const flushQueue = (): void => {
       queueTimer = null;
       if (!latestQueue) return;
-      useAppStore.getState().replaceJobs(latestQueue);
+      const store = useAppStore.getState();
+      const knownProjects = new Set(store.projects.map((project) => project.id));
+      const newUnknownIds = latestQueue
+        .map((job) => job.projectId)
+        .filter(
+          (id): id is string =>
+            typeof id === 'string' && id.length > 0 && !knownProjects.has(id) && !attemptedUnknownProjectIds.has(id)
+        );
+      store.replaceJobs(latestQueue);
+      if (newUnknownIds.length > 0 && !projectRefreshInFlight) {
+        projectRefreshInFlight = true;
+        for (const id of newUnknownIds) attemptedUnknownProjectIds.add(id);
+        void store.refreshProjects().finally(() => {
+          projectRefreshInFlight = false;
+        });
+      }
       latestQueue = null;
     };
     const scheduleQueue = (): void => {

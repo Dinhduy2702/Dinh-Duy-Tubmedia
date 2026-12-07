@@ -84,6 +84,7 @@ import { downloadPacingArgs, type DownloadPacingContext } from '@shared/utils/do
 import { detectVideoStreamShortfall } from '@shared/utils/video-stream-shortfall.js';
 import { createYtDlpNoteCollector } from '@shared/utils/ytdlp-notes.js';
 import { planDownloadName, UNTITLED_DOWNLOAD_NAME } from '@shared/utils/download-path-budget.js';
+import { applyBridgeJobSettings } from '@shared/bridge/bridge-contract.js';
 
 export interface DownloadProgress {
   percent: number;
@@ -1267,7 +1268,11 @@ export class DownloadEngine {
     const workflow: DownloadWorkflow =
       job.input.workflow === 'download-merge' ? 'download-merge' : 'download-only';
     const linkTag = downloadLinkTag(source.normalizedUrl || source.originalUrl);
-    const appSettings = settingsForDownloadWorkflow(storedSettings, workflow);
+    const appSettings = applyBridgeJobSettings(
+      settingsForDownloadWorkflow(storedSettings, workflow),
+      workflow,
+      job.input
+    );
     const downloadPolicy = downloadPolicyForWorkflow(appSettings, workflow, source.platform);
     const verificationLevel: VerificationLevel = appSettings.downloadVerifyEntireFile
       ? 'deep'

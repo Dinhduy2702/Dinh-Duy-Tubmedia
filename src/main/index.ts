@@ -72,6 +72,7 @@ function createShutdownTrail(userData: string): (line: string) => void {
 /** Các bước dọn dẹp khi thoát, mỗi bước có giới hạn thời gian riêng (tổng tối đa SHUTDOWN_TOTAL_TIMEOUT_MS). */
 function buildShutdownSteps(current: AppContext, preserve: boolean): ShutdownStep[] {
   const steps: ShutdownStep[] = [
+    { name: 'bridge', timeoutMs: 2_000, run: () => current.bridge.stop() },
     { name: 'quickDownload', timeoutMs: 4_000, run: () => current.quickDownload.shutdown(preserve) },
     // Hàng đợi chờ tác vụ đang chạy kết thúc; quá giờ thì bước "processes" ngay sau sẽ giết tiến trình con.
     { name: 'queue', timeoutMs: 6_000, run: () => current.queue.stop(preserve) },
@@ -457,6 +458,15 @@ function initializeApplication(): void {
   }
   startStatsTimer();
   startUpdateScheduler(current);
+  if (!isE2E || Boolean(process.env.TUBMEDIA_BRIDGE_DIR?.trim())) {
+    void current.bridge.start().catch((error: unknown) => {
+      current.logger.warn(
+        'bridge',
+        'BRIDGE_START_FAILED',
+        error instanceof Error ? error.message : String(error)
+      );
+    });
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

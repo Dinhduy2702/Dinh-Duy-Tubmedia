@@ -16,6 +16,7 @@ const excludedFiles = new Set([
 const excludedDirectories = new Set([
   '.git',
   '.claude',
+  '.agents',
   'node_modules',
   'out',
   'release',

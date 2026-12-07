@@ -355,6 +355,14 @@ export class QueueManager {
   private readonly claimedBeforeStartup = new Set<string>();
   private startupDone = false;
   private cookieJar: CookieJarStore | null = null;
+  private readonly jobSettledListeners = new Set<() => void>();
+
+  public onJobSettled(listener: () => void): () => void {
+    this.jobSettledListeners.add(listener);
+    return () => {
+      this.jobSettledListeners.delete(listener);
+    };
+  }
 
   /** Trạng thái tệp cookies (số thế hệ lưu qua app, hash app ghi lần cuối) để biết cookies có THẬT SỰ đổi. */
   public setCookieJar(jar: CookieJarStore): void {
@@ -772,6 +780,13 @@ export class QueueManager {
   private emit(): void {
     this.sendQueueChanged();
     this.wakeScheduler();
+    for (const listener of this.jobSettledListeners) {
+      try {
+        listener();
+      } catch {
+        // Bỏ qua lỗi từ trình nghe phụ để không làm gián đoạn hàng đợi chính.
+      }
+    }
   }
   /**
    * Lag bước 3: gửi CẢ danh sách tác vụ sang giao diện tối đa 1 lần mỗi QUEUE_CHANGED_THROTTLE_MS. Thay đổi đầu tiên sau lúc
@@ -3585,7 +3600,10 @@ export class QueueManager {
     this.projects.setStatus(project.id, 'completed');
     return result.recoveryMode === 'verified-final';
   }
-  public enqueueDownloads(projectId: string): QueueJob[] {
+  public enqueueDownloads(
+    projectId: string,
+    options: { jobInputDefaults?: Record<string, unknown> } = {}
+  ): QueueJob[] {
     const project = this.projects.get(projectId);
     if (!project) throw new Error('Danh sách tải không tồn tại.');
     const items = this.items
@@ -3604,6 +3622,7 @@ export class QueueManager {
           type: 'download',
           sourceId: item.sourceId,
           input: {
+            ...(options.jobInputDefaults ?? {}),
             url: item.normalizedUrl,
             displayName: source?.title ?? item.normalizedUrl ?? item.originalText,
             workflow: 'download-only'

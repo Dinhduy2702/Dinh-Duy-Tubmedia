@@ -270,6 +270,7 @@ src/main/app/app-context.ts
 src/main/app/detached-task.ts
 src/main/app/shutdown-sequence.ts
 src/main/app/window-close-policy.ts
+src/main/automation/bridge-inbox-service.ts
 src/main/backups/backup-service.ts
 src/main/clips/clip-engine.ts
 src/main/cookies/browser-profile-directory.ts
@@ -463,6 +464,7 @@ src/renderer/src/utils/workbench-path-memory.ts
 src/renderer/src/video-link-filter.css
 src/shared/app-version.ts
 src/shared/batch-error-notification-aggregator.ts
+src/shared/bridge/bridge-contract.ts
 src/shared/constants/app.ts
 src/shared/constants/build-info.ts
 src/shared/contracts/channels.ts
@@ -549,6 +551,7 @@ tests/fixtures/ytdlp-formats/7tZjr118TBs.json
 tests/fixtures/ytdlp-formats/KBMTSf8_-K4.json
 tests/fixtures/ytdlp-formats/xXUk_wQr0WI.json
 tests/integration/auto-resource-profile-duplicates.test.ts
+tests/integration/bridge-inbox-service.test.ts
 tests/integration/cookie-jar-concurrent-rotation.test.ts
 tests/integration/cookie-jar-safety.test.ts
 tests/integration/cookie-jar-stale-cleanup.test.ts
@@ -632,6 +635,7 @@ tests/unit/backup-restore-hardening-v180.test.ts
 tests/unit/batch-error-aggregation-r18.test.ts
 tests/unit/brand-layout.test.ts
 tests/unit/brand-logo.test.ts
+tests/unit/bridge-contract-v180.test.ts
 tests/unit/browser-profile-directory.test.ts
 tests/unit/build-commit.test.ts
 tests/unit/capcut-one-file.test.ts

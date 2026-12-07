@@ -43,6 +43,7 @@ import { logMigrationReports } from '../database/migration-report.js';
 import { CookieJarStore } from '../cookies/cookie-jar-store.js';
 import { createDiskKindLookup } from '../settings/disk-kind-lookup.js';
 import { AutoErrorReporter } from '../diagnostics/auto-error-report.js';
+import { BridgeInboxService } from '../automation/bridge-inbox-service.js';
 import { APP_BUILD_COMMIT } from '@shared/constants/build-info.js';
 
 /** P2: chỉ có giá trị khi chạy e2e từ mã nguồn (xem development-environment.ts); bản đóng gói luôn undefined. */
@@ -167,6 +168,16 @@ export class AppContext {
     this.logger,
     this.sourceRepo
   );
+  public readonly bridge = new BridgeInboxService({
+    projectRepo: this.projectRepo,
+    projects: this.projects,
+    input: this.input,
+    queue: this.queue,
+    sources: this.sourceRepo,
+    settings: this.settings,
+    logger: this.logger,
+    paths: this.paths
+  });
   public readonly sender = new SenderValidator();
   public readonly systemStats = new SystemStatsService(
     this.queue,
