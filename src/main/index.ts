@@ -408,13 +408,27 @@ function initializeApplication(): void {
       // Hàng đợi chỉ được khôi phục sau khi trạng thái công cụ đã được xác định.
       // Cổng canExecute trong QueueManager tiếp tục giữ tác vụ nếu công cụ bắt buộc vẫn thiếu.
       // start() giữ mọi tác vụ dở ở trạng thái tạm dừng và chờ người dùng chọn Tiếp tục (trừ khi bật tự tiếp tục).
-      void current.queue.start().catch((error: unknown) => {
-        current.logger.error(
-          'queue',
-          'QUEUE_START_FAILED',
-          error instanceof Error ? (error.stack ?? error.message) : String(error)
-        );
-      });
+      void current.queue
+        .start()
+        .then(() => {
+          if (shutdownStarted) return;
+          if (!isE2E || Boolean(process.env.TUBMEDIA_BRIDGE_DIR?.trim())) {
+            void current.bridge.start().catch((error: unknown) => {
+              current.logger.warn(
+                'bridge',
+                'BRIDGE_START_FAILED',
+                error instanceof Error ? error.message : String(error)
+              );
+            });
+          }
+        })
+        .catch((error: unknown) => {
+          current.logger.error(
+            'queue',
+            'QUEUE_START_FAILED',
+            error instanceof Error ? (error.stack ?? error.message) : String(error)
+          );
+        });
     });
   // Giao diện được mở ngay với dữ liệu local. Kiểm tra/sửa công cụ vẫn chạy
   // tự động ở nền; QueueManager chỉ khởi động sau khi ba công cụ bắt buộc đã
@@ -458,15 +472,6 @@ function initializeApplication(): void {
   }
   startStatsTimer();
   startUpdateScheduler(current);
-  if (!isE2E || Boolean(process.env.TUBMEDIA_BRIDGE_DIR?.trim())) {
-    void current.bridge.start().catch((error: unknown) => {
-      current.logger.warn(
-        'bridge',
-        'BRIDGE_START_FAILED',
-        error instanceof Error ? error.message : String(error)
-      );
-    });
-  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
