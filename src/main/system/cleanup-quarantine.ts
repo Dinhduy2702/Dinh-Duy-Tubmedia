@@ -22,6 +22,7 @@ import {
   type SystemCleanupCategoryId
 } from '@shared/system-cleanup.js';
 import { assertSafeCleanupPath, copyFileVerified } from './cleanup-scanner.js';
+import { ensureDirectory } from '../files/ensure-directory.js';
 import {
   CLEANUP_QUARANTINE_FOLDER_NAME,
   driveRootOf,
@@ -221,7 +222,7 @@ export class QuarantineStore {
       const targetPath = this.resolveNonCollidingPath(entry.originalPath);
 
       try {
-        await mkdir(dirname(targetPath), { recursive: true });
+        await ensureDirectory(dirname(targetPath));
         try {
           await rename(quarantinePath, targetPath);
         } catch (error) {

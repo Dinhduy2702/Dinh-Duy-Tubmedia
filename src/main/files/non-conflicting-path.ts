@@ -1,6 +1,7 @@
 import { access, copyFile, link, mkdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
+import { ensureDirectory } from './ensure-directory.js';
 
 /**
  * V2 (2026-11-12): Antivirus (Windows Defender / phần mềm hãng thứ ba) trên máy người dùng thường quét ngay tệp vừa đóng,
@@ -185,7 +186,7 @@ export async function reserveNonConflictingDirectory(
   parentFolder: string,
   baseFolderName: string
 ): Promise<{ folderPath: string; folderName: string }> {
-  await mkdir(parentFolder, { recursive: true });
+  await ensureDirectory(parentFolder);
   for (let index = 1; index <= 10_000; index += 1) {
     const folderName = index === 1 ? baseFolderName : `${baseFolderName} (${index})`;
     const folderPath = join(parentFolder, folderName);

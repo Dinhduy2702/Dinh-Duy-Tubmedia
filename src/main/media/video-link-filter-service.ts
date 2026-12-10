@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
-import { copyFile, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { ensureDirectory } from '../files/ensure-directory.js';
 import type { Logger } from '../logging/logger.js';
 import type { ToolManager } from '../tools/tool-manager.js';
 import { ytDlpJsRuntimeArguments } from '../downloader/ytdlp-js-runtime.js';
@@ -429,7 +430,7 @@ export class VideoLinkFilterService {
   }
 
   private async moveSafe(source: string, destination: string): Promise<void> {
-    await mkdir(dirname(destination), { recursive: true });
+    await ensureDirectory(dirname(destination));
 
     try {
       await rename(source, destination);
