@@ -1,3 +1,17 @@
+# Tubmedia 1.8.2
+
+- Tải video Google Drive riêng tư ổn định bằng khóa Tài khoản dịch vụ (Service Account JSON) và báo lỗi đúng nguyên nhân:
+  - Thêm mục **Google Drive (tải tệp riêng tư)** ngay trong **Cài đặt** (chọn tệp `.json` hoặc dán trực tiếp, mã hóa khóa riêng tư bằng bảo mật Windows DPAPI, nút sao chép email chia sẻ, kiểm tra kết nối và xóa khóa).
+  - Tự động ưu tiên tải trực tiếp tệp gốc qua **Google Drive API chính chủ** (có nối tiếp khi rớt mạng, không dính màn hình quét virus hay lỗi 403), tự chuyển về cách tải công khai với liên kết của bên thứ ba và dự phòng thử lại kèm Cookies an toàn mà không làm ảnh hưởng hàng đợi YouTube.
+  - Phân loại riêng lỗi Google Drive chưa mở chia sẻ công khai (`HTTP 403/401`) kèm hướng dẫn đổi quyền chia sẻ rõ ràng thay vì báo lỗi `.part` gây hiểu nhầm.
+- Vá lỗi `EPERM` khi ghép, lọc link hoặc hoàn tác tệp vào thư mục gốc ổ đĩa Windows (ví dụ `E:\`):
+  - Kiểm tra thư mục gốc tồn tại trước khi tạo thư mục thành phẩm riêng để không còn bị Windows từ chối quyền ở giây cuối sau khi đã ghép xong video.
+- Cải thiện độ ổn định khi tải hàng loạt YouTube & Cookies:
+  - Tối ưu ngắt mạch khi cookies hết hạn, phục hồi giới hạn tốc độ, thử trình phát công khai dự phòng + giãn nhịp cho lô lớn.
+  - Lưu thay đổi Cookies ngay trong trang **Cài đặt** nay tự tiếp tục các video đang bị chặn cookies giống như khung Quản lý cookies.
+  - Thông báo lỗi dây chuyền khi ghép (`DEPENDENCY_FAILED`) nay ghi rõ vị trí và lý do của video nguồn đầu tiên bị lỗi để tra cứu ngay.
+- Thêm Cầu nối Thư mục Nhận Lệnh (`TubMedia Bridge`) cho hệ thống điều phối tự động (chỉ kích hoạt khi có thư mục cầu nối, không ảnh hưởng máy edit thường).
+
 # Tubmedia 1.8.1
 
 - Sửa triệt để lỗi tải YouTube trên các máy đã cài bản cũ từ trước:

@@ -374,13 +374,21 @@ export function registerIpc(ctx: AppContext): void {
   });
 
   noArgs(IPC.settings.get, () => ctx.settings.get());
-  handle(IPC.settings.update, settingsPatchSchema, (patch) => {
+  handle(IPC.settings.update, settingsPatchSchema, async (patch) => {
     const definedPatch = Object.fromEntries(
       Object.entries(patch).filter(([, value]) => value !== undefined)
     ) as Partial<AppSettings>;
 
+    const cookiesTouched =
+      'cookiesFilePath' in definedPatch ||
+      'cookiesBrowser' in definedPatch ||
+      'cookiesBrowserProfile' in definedPatch;
     const updated = ctx.settings.update(definedPatch);
     ctx.queue.handleSettingsUpdated();
+    if (cookiesTouched) {
+      await ctx.queue.resumeCookieBlockedJobs('cookies-saved');
+      await ctx.quickDownload.retryCookieBlocked();
+    }
     return updated;
   });
   noArgs(IPC.settings.hardware, () => ctx.settings.detectHardware(true));

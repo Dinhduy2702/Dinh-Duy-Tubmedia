@@ -1876,10 +1876,24 @@ export class QueueManager {
     for (const job of pendingJobs) {
       const dependency = this.dependencyState(job, statuses);
       if (dependency === 'failed') {
+        const depIds = this.dependencyIds(job);
+        const jobById = new Map(all.map((entry) => [entry.id, entry] as const));
+        const failedDeps = depIds
+          .map((id, idx) => ({ id, idx, status: statuses.get(id), dep: jobById.get(id) ?? this.repo.get(id) }))
+          .filter((entry) => entry.status === undefined || entry.status === 'failed' || entry.status === 'cancelled');
+        const first = failedDeps[0];
+        const detail =
+          first?.dep?.errorMessage
+            ? ` (mục #${first.idx + 1}: ${first.dep.errorMessage.slice(0, 180)})`
+            : first?.status === 'cancelled'
+              ? ` (mục #${first.idx + 1} đã bị hủy)`
+              : first
+                ? ` (mục #${first.idx + 1} không tồn tại hoặc thất bại)`
+                : '';
         this.repo.update(job.id, {
           status: 'failed',
           errorCode: 'DEPENDENCY_FAILED',
-          errorMessage: 'Một tác vụ phụ thuộc đã thất bại, bị hủy hoặc không tồn tại.',
+          errorMessage: `Một tác vụ phụ thuộc đã thất bại, bị hủy hoặc không tồn tại${detail}.`,
           finishedAt: new Date().toISOString()
         });
         stateChanged = true;
