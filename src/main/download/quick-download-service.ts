@@ -943,12 +943,24 @@ export class QuickDownloadService {
             continue;
           }
 
-          const classified = classifyYtDlpFailure(joinedOutput);
+          const classified = classifyYtDlpFailure(joinedOutput, {
+            platform,
+            progressPercent: active.status.progress
+          });
           if (classified.category === 'disk' || classified.subtype === 'disk_full') {
             this.failTask(
               active,
               `Ổ đĩa chứa ${active.request.outputDirectory} hoặc thư mục tạm đã hết dung lượng trống. Đã giữ nguyên phần tải dở (.part); hãy dọn dung lượng rồi bấm Tải lại.`,
               'DISK_FULL'
+            );
+            await this.cleanupActive(active, false);
+            return;
+          }
+          if (classified.subtype === 'google_drive_access_denied') {
+            this.failTask(
+              active,
+              finalDownloadFailureMessage('google_drive_access_denied', 'Google Drive', joinedOutput),
+              null
             );
             await this.cleanupActive(active, false);
             return;

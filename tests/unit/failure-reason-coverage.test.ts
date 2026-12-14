@@ -7,6 +7,7 @@ import {
   retryableDownloadFailureMessage
 } from '../../src/shared/utils/download-failure.js';
 import { failureReasonLabel } from '../../src/shared/utils/failure-reason.js';
+import { friendlyIssue } from '../../src/shared/utils/ui-error.js';
 
 // 2026-10-27 (rà soát trước 1.7.3, người dùng duyệt): các lỗi trước đây hiện "Lỗi chưa xác định" hoặc báo lệch giờ có lý do
 // cụ thể — cả lỗi yt-dlp lẫn lỗi Tubmedia tự phát hiện sau khi tải, và lý do khi ghép video lỗi.
@@ -68,5 +69,72 @@ describe('ghép video lỗi nêu lý do cụ thể', () => {
     ['Lỗi lạ chưa gặp', 'Ghép video gặp sự cố']
   ])('%s', (message, label) => {
     expect(failureReasonLabel({ code: 'MERGE_FAILED', jobType: 'merge', message })).toBe(label);
+  });
+});
+
+describe('Google Drive 403/401 riêng tư báo đúng nguyên nhân chia sẻ thay vì .part chung chung', () => {
+  it('phân loại lỗi thật của yt-dlp GoogleDrive HTTP 403 thành google_drive_access_denied (không thử lại vô ích)', () => {
+    const raw =
+      'ERROR: [GoogleDrive] 1JJyW_AJCNZ1vOKO3tCQ1I-XiJD4F8zjE: Unable to download JSON metadata: HTTP Error 403: Forbidden';
+    expect(classifyYtDlpFailure(raw)).toEqual({
+      category: 'non_retryable',
+      subtype: 'google_drive_access_denied',
+      httpStatus: 403,
+      retryable: false
+    });
+  });
+
+  it('phân loại GoogleDrive HTTP 401 thành google_drive_access_denied để không làm kích hoạt nhầm lỗi cookies YouTube', () => {
+    const raw = 'ERROR: [GoogleDrive] abc123: Unable to download webpage: HTTP Error 401: Unauthorized';
+    expect(classifyYtDlpFailure(raw)).toEqual({
+      category: 'non_retryable',
+      subtype: 'google_drive_access_denied',
+      httpStatus: 401,
+      retryable: false
+    });
+  });
+
+  it('giữ nguyên http_403 retryable cho YouTube và cho Google Drive bị đứt giữa chừng (đã tải > 0%) hoặc hết quota', () => {
+    expect(classifyYtDlpFailure('ERROR: [youtube] xyz: HTTP Error 403: Forbidden')).toMatchObject({
+      subtype: 'http_403',
+      retryable: true
+    });
+    expect(
+      classifyYtDlpFailure('ERROR: unable to download video data: HTTP Error 403: Forbidden', {
+        platform: 'google-drive',
+        progressPercent: 42
+      })
+    ).toMatchObject({
+      subtype: 'http_403',
+      retryable: true
+    });
+    expect(
+      classifyYtDlpFailure('ERROR: [GoogleDrive] abc123: HTTP Error 403: Forbidden (quota exceeded)')
+    ).toMatchObject({
+      subtype: 'http_403',
+      retryable: true
+    });
+  });
+
+  it('câu thông báo lỗi cuối, nhãn lý do và FriendlyIssueCard đều nhắc rõ quyền chia sẻ Google Drive và không nhắc .part', () => {
+    const finalMsg = finalDownloadFailureMessage('google_drive_access_denied', 'Google Drive');
+    expect(finalMsg).toContain('chưa mở chia sẻ công khai');
+    expect(finalMsg).toContain('Bất kỳ ai có đường liên kết');
+    expect(finalMsg).not.toContain('.part');
+
+    expect(
+      failureReasonLabel({
+        code: 'DOWNLOAD_FAILED',
+        subtype: 'google_drive_access_denied',
+        platformLabel: 'Google Drive'
+      })
+    ).toBe('Tệp Google Drive chưa mở chia sẻ công khai / cần đăng nhập');
+
+    const issue = friendlyIssue(finalMsg);
+    expect(issue.title).toBe('Tệp Google Drive chưa mở chia sẻ công khai');
+    expect(issue.message).toContain('HTTP 403');
+    expect(issue.message).not.toContain('.part');
+    expect(issue.steps.join('\n')).toContain('Bất kỳ ai có đường liên kết');
+    expect(issue.steps.join('\n')).not.toContain('.part');
   });
 });

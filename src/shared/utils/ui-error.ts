@@ -608,6 +608,30 @@ function classifyIssue(value: unknown): FriendlyIssue {
     };
   }
   if (
+    (lower.includes('google drive') &&
+      (lower.includes('chưa mở chia sẻ') ||
+        lower.includes('quyền chia sẻ') ||
+        lower.includes('http 403') ||
+        lower.includes('http error 403') ||
+        lower.includes('403 forbidden') ||
+        lower.includes('http 401') ||
+        lower.includes('http error 401'))) ||
+    (lower.includes('[googledrive]') &&
+      (lower.includes('403') || lower.includes('401') || lower.includes('access denied')))
+  ) {
+    return {
+      title: 'Tệp Google Drive chưa mở chia sẻ công khai',
+      message:
+        'Google Drive từ chối tải (HTTP 403) vì tệp đang để chế độ hạn chế hoặc yêu cầu đăng nhập đúng tài khoản Google — trên trình duyệt bạn vẫn mở xem/tải tay được do đang đăng nhập sẵn.',
+      steps: [
+        'Mở tệp trên Google Drive › Chia sẻ › đổi Quyền truy cập chung thành "Bất kỳ ai có đường liên kết" (Người xem), rồi bấm Thử lại.',
+        'Nếu không đổi được quyền chia sẻ, bạn có thể tải tay từ trình duyệt, đặt đúng tên tệp nguồn vào thư mục tải rồi bấm Thử lại.'
+      ],
+      technical,
+      tone: 'error'
+    };
+  }
+  if (
     lower.includes('http 403') ||
     lower.includes('http error 403') ||
     lower.includes('403 forbidden') ||

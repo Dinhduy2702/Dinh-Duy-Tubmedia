@@ -1911,7 +1911,13 @@ export class DownloadEngine {
       result = await runYtDlp(args);
       // 2026-10-27: chặn chống bot ("not a bot") KHÔNG phải lỗi cookie → vẫn ghi ngược cookie YouTube vừa xoay vòng trong lượt
       // này. Trước đây bỏ bản xoay vòng đi, lượt sau dùng bản cũ — dễ khiến YouTube thu hồi phiên thật.
-      const runFailure = result.code === 0 ? null : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`);
+      const runFailure =
+        result.code === 0
+          ? null
+          : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`, {
+              platform: source.platform,
+              progressPercent: latestProgress.percent
+            });
       // BUG #3: Khi video YouTube công khai (chưa gắn cookie) gặp bot_check ở client mặc định,
       // thử 1 lượt fallback không cookie bằng tổ hợp client hợp pháp + deno sạch trước khi đụng cookie (có thể đã hỏng).
       if (
@@ -1932,7 +1938,13 @@ export class DownloadEngine {
           result = fallbackResult;
         }
       }
-      const effectiveFailure = result.code === 0 ? null : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`);
+      const effectiveFailure =
+        result.code === 0
+          ? null
+          : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`, {
+              platform: source.platform,
+              progressPercent: latestProgress.percent
+            });
       cookieOutcome = signal.aborted
         ? 'aborted'
         : result.code === 0
@@ -1961,7 +1973,10 @@ export class DownloadEngine {
     }
     if (result.code !== 0 || !finalPath) {
       const text = `${result.stderrTail}\n${result.stdoutTail}`;
-      const failure = classifyYtDlpFailure(text);
+      const failure = classifyYtDlpFailure(text, {
+        platform: source.platform,
+        progressPercent: latestProgress.percent
+      });
       const technicalSummary = sanitizeYtDlpDiagnostic(text);
       const failureDetails = {
         exitCode: result.code,

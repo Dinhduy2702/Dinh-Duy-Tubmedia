@@ -57,6 +57,8 @@ export function failureReasonLabel(input: FailureReasonInput): string {
     return `Video không còn khả dụng trên ${where}`;
   }
   switch (subtype) {
+    case 'google_drive_access_denied':
+      return 'Tệp Google Drive chưa mở chia sẻ công khai / cần đăng nhập';
     case 'http_403':
       return `Máy chủ ${where} từ chối tải (HTTP 403)`;
     case 'http_429':

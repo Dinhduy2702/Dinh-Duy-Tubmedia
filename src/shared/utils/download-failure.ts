@@ -17,6 +17,7 @@ export type YtDlpFailureSubtype =
   | 'removed'
   | 'unsupported_url'
   | 'unavailable'
+  | 'google_drive_access_denied'
   | 'http_403'
   | 'fragment'
   | 'extractor'
@@ -67,6 +68,7 @@ const ALL_FAILURE_SUBTYPES: ReadonlySet<YtDlpFailureSubtype> = new Set([
   'removed',
   'unsupported_url',
   'unavailable',
+  'google_drive_access_denied',
   'http_403',
   'fragment',
   'extractor',
@@ -180,6 +182,8 @@ const YTDLP_FAILURE_CAUSES: Record<YtDlpFailureSubtype, string> = {
   removed: 'video đã bị xóa khỏi nền tảng',
   unsupported_url: 'liên kết không phải trang video (yt-dlp báo Unsupported URL)',
   unavailable: 'video không khả dụng (riêng tư, bị chặn theo vùng hoặc không còn định dạng phù hợp)',
+  google_drive_access_denied:
+    'tệp Google Drive chưa mở chia sẻ công khai ("Bất kỳ ai có đường liên kết") hoặc yêu cầu đăng nhập đúng tài khoản Google',
   http_403: 'máy chủ video từ chối yêu cầu (HTTP 403)',
   fragment: 'một phần dữ liệu video bị gián đoạn',
   extractor: 'nền tảng chưa trả dữ liệu video ổn định',
@@ -243,6 +247,11 @@ export function finalDownloadFailureMessage(
       return `Video đang phát trực tiếp hoặc sắp công chiếu trên ${where} — chưa có bản tải được. Hãy thử lại sau khi buổi phát kết thúc và ${where} đã lưu bản ghi.`;
     case 'not_found':
       return `Liên kết không còn tồn tại trên ${where} (HTTP 404/410) — video có thể đã bị xoá hoặc link sai. Kiểm tra lại link trong trình duyệt.`;
+    case 'google_drive_access_denied':
+      return (
+        'Tệp Google Drive này chưa mở chia sẻ công khai hoặc yêu cầu đăng nhập đúng tài khoản Google (HTTP 403). ' +
+        'Hãy mở tệp trên Google Drive › Chia sẻ › đổi Quyền truy cập chung sang "Bất kỳ ai có đường liên kết" (Người xem), rồi bấm Thử lại.'
+      );
     case 'unavailable':
       if (technicalText && isGeoRestrictedText(technicalText)) {
         return `Video này bị chặn tại quốc gia/vùng của bạn trên ${where} (chủ kênh hoặc đơn vị bản quyền không mở cho khu vực hiện tại). Nếu cần tải, hãy bật VPN/Proxy sang quốc gia được phép xem rồi bấm Thử lại; nếu không cần thì xoá riêng liên kết này khỏi danh sách.`;
@@ -380,7 +389,15 @@ export function pathTooLongLength(text: string): number | null {
   return null;
 }
 
-export function classifyYtDlpFailure(text: string): YtDlpFailureDetail {
+export interface ClassifyYtDlpFailureOptions {
+  platform?: string | null;
+  progressPercent?: number;
+}
+
+export function classifyYtDlpFailure(
+  text: string,
+  options?: ClassifyYtDlpFailureOptions
+): YtDlpFailureDetail {
   const lower = text.toLowerCase();
 
   // Kiểm trước mọi loại khác: đường dẫn chứa nguyên tiêu đề video, mà tiêu đề có thể chứa "403", "fragment", "removed"…
@@ -451,6 +468,37 @@ export function classifyYtDlpFailure(text: string): YtDlpFailureDetail {
     !includesAny(lower, ['confirm your age'])
   ) {
     return { category: 'authentication', subtype: 'bot_check', httpStatus: null, retryable: false };
+  }
+
+  // Google Drive khóa quyền truy cập riêng tư ("Bị hạn chế"): yt-dlp thường nhận HTTP 403/401 ở bước đọc metadata/webpage.
+  // Tách khỏi http_403 (retryable) và authentication (tránh chạm cookies YouTube) để báo rõ cách đổi quyền chia sẻ;
+  // vẫn giữ http_403 retryable nếu đã tải dở (> 0%) từ CDN hoặc lỗi hết quota lượt tải.
+  const isGoogleDriveOutput = includesAny(lower, ['[googledrive]', 'drive.google.com', 'drive.usercontent.google.com']);
+  const isGoogleDrivePlatform = options?.platform === 'google-drive';
+  const progressPercent = typeof options?.progressPercent === 'number' ? options.progressPercent : 0;
+  const isGoogleDriveQuota = includesAny(lower, ['quota exceeded', 'too many users have viewed or downloaded']);
+  const isGoogleDriveAccessError = includesAny(lower, [
+    'http error 403',
+    'status code 403',
+    '403 forbidden',
+    'http error 401',
+    'status code 401',
+    '401 unauthorized',
+    'you need access',
+    'access denied'
+  ]);
+  if (
+    !isGoogleDriveQuota &&
+    isGoogleDriveAccessError &&
+    (isGoogleDriveOutput || (isGoogleDrivePlatform && progressPercent <= 0))
+  ) {
+    const is401 = includesAny(lower, ['http error 401', 'status code 401', '401 unauthorized']);
+    return {
+      category: 'non_retryable',
+      subtype: 'google_drive_access_denied',
+      httpStatus: is401 ? 401 : 403,
+      retryable: false
+    };
   }
 
   if (
