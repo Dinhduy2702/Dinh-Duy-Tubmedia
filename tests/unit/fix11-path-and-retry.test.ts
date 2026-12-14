@@ -25,7 +25,7 @@ describe('FIX11 path persistence and Windows drive roots', () => {
     const helper = read('src/main/files/ensure-directory.ts');
     expect(helper).toContain('if (await isDirectory(path)) return;');
     expect(read('src/main/storage/path-service.ts')).toContain('await ensureDirectory(path);');
-    expect(read('src/main/files/non-conflicting-path.ts')).toContain('await ensureDirectory(parentFolder);');
+    expect(read('src/main/files/non-conflicting-path.ts')).toContain('await ensureParentDirectory(parentFolder);');
     expect(read('src/main/media/video-link-filter-service.ts')).toContain('await ensureDirectory(dirname(destination));');
     expect(read('src/main/system/cleanup-quarantine.ts')).toContain('await ensureDirectory(dirname(targetPath));');
   });

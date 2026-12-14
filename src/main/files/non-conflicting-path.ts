@@ -1,7 +1,6 @@
 import { access, copyFile, link, mkdir, rename, rm, rmdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
-import { ensureDirectory } from './ensure-directory.js';
 
 /**
  * V2 (2026-11-12): Antivirus (Windows Defender / phần mềm hãng thứ ba) trên máy người dùng thường quét ngay tệp vừa đóng,
@@ -182,11 +181,37 @@ export async function commitFileWithoutOverwrite(
  * `mkdir` không đệ quy thất bại ngay ở tầng hệ điều hành nếu đường dẫn đã có sẵn (dù là thư mục hay tệp),
  * nên không bao giờ ghi đè hay bỏ tệp mới vào thư mục cũ.
  */
+async function isExistingDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Đảm bảo thư mục cha tồn tại mà không gọi mkdir() lên thư mục gốc ổ đĩa Windows đã có sẵn
+ * (vd. E:\ luôn trả EPERM khi gọi mkdir đệ quy). Giữ tự chủ chỉ dùng node:* để tương thích
+ * cả khi chạy trực tiếp bằng `node --experimental-strip-types`.
+ */
+async function ensureParentDirectory(path: string): Promise<void> {
+  if (await isExistingDirectory(path)) return;
+  try {
+    await mkdir(path, { recursive: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if ((code === 'EPERM' || code === 'EEXIST') && (await isExistingDirectory(path))) {
+      return;
+    }
+    throw error;
+  }
+}
+
 export async function reserveNonConflictingDirectory(
   parentFolder: string,
   baseFolderName: string
 ): Promise<{ folderPath: string; folderName: string }> {
-  await ensureDirectory(parentFolder);
+  await ensureParentDirectory(parentFolder);
   for (let index = 1; index <= 10_000; index += 1) {
     const folderName = index === 1 ? baseFolderName : `${baseFolderName} (${index})`;
     const folderPath = join(parentFolder, folderName);
