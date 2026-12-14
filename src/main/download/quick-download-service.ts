@@ -3,7 +3,7 @@ import { formatDiskShortfall } from '@shared/utils/disk-shortfall-format.js';
 import { isDiskFullOutput, requiredFreeDiskBytesForDownload } from '@shared/utils/disk-space-policy.js';
 import { app, shell } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
-import { access, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises';
 import { constants as fsConstants, existsSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import { driveLetterOf } from '@shared/utils/adaptive-download.js';
 import type { DiskKind } from '@shared/utils/disk-load.js';
 import { effectiveConcurrentFragments } from '@shared/utils/hardware-recommendation.js';
 import { formatAutoResumeEta, rateLimitPlatformLabel } from '@shared/utils/rate-limit-backoff.js';
-import { detectPlatform } from '@shared/utils/url.js';
+import { detectPlatform, normalizeUrl } from '@shared/utils/url.js';
 import type { PlatformRateLimitGate } from '../queue/platform-rate-limit-gate.js';
 import {
   formatQuickDownloadTime,
@@ -28,7 +28,9 @@ import type { Logger } from '../logging/logger.js';
 import type { ProcessManager } from '../processes/process-manager.js';
 import type { SettingsService } from '../settings/settings-service.js';
 import type { ToolManager } from '../tools/tool-manager.js';
-import { renameWithRetry } from '../files/non-conflicting-path.js';
+import { nonConflictingPath, renameWithRetry } from '../files/non-conflicting-path.js';
+import { sanitizeFilename } from '@shared/utils/filename.js';
+import type { GoogleDriveService } from '../downloader/google-drive-service.js';
 import { buildQuickDownloadArguments } from './quick-download-command.js';
 import { ytDlpJsRuntimeArguments } from '../downloader/ytdlp-js-runtime.js';
 import { acceptPathInside } from '../files/path-containment.js';
@@ -276,6 +278,7 @@ export class QuickDownloadService {
   private readonly tempRoot: string;
   private cookieBlockedRequest: ValidatedQuickDownloadRequest | null = null;
   private cookieJar: CookieJarStore | null = null;
+  private googleDrive: GoogleDriveService | null = null;
   private creditTask: Promise<void> | null = null;
   private diskKindOf: (letter: string) => DiskKind = () => 'unknown';
   private sharedRateLimits: {
@@ -286,6 +289,10 @@ export class QuickDownloadService {
   /** yt-dlp nhận bản sao tạm của tệp cookies cho mỗi lượt (xem cookie-jar-store.ts). */
   public setCookieJar(jar: CookieJarStore): void {
     this.cookieJar = jar;
+  }
+
+  public setGoogleDrive(service: GoogleDriveService): void {
+    this.googleDrive = service;
   }
 
   public setDiskKindLookup(lookup: (letter: string) => DiskKind): void {
@@ -736,9 +743,83 @@ export class QuickDownloadService {
     }
   }
 
+  private async tryGoogleDriveApiDownload(active: ActiveQuickTask): Promise<boolean> {
+    if (!this.googleDrive?.isConfigured()) return false;
+    if (active.request.mediaMode !== 'video-audio' || active.request.mode !== 'full') return false;
+    const normalized = normalizeUrl(active.request.url);
+    const fileId = normalized ? detectPlatform(normalized).mediaId : null;
+    if (!fileId) return false;
+
+    const partPath = join(active.tempDirectory, `gdrive-${fileId}.part`);
+    try {
+      const outcome = await this.googleDrive.downloadFile({
+        fileId,
+        partPath,
+        signal: active.controller.signal,
+        onProgress: (progress) => {
+          active.status.phase = 'downloading';
+          active.status.title = progress.displayName;
+          active.status.progress = progress.percent;
+          active.status.speed = progress.speed ?? '';
+          active.status.eta = progress.etaSeconds !== null ? `${progress.etaSeconds}s` : '';
+          active.status.downloadedBytes = progress.downloadedBytes;
+          active.status.totalBytes = progress.totalBytes ?? 0;
+          active.status.message = 'Đang tải tệp trực tiếp qua Google Drive API.';
+          this.publish(active);
+        }
+      });
+      if (outcome.kind !== 'downloaded') {
+        this.logger.info(
+          'quick-download',
+          'QUICK_GOOGLE_DRIVE_API_FALLBACK',
+          `Google Drive API không tải được (${outcome.reason}); chuyển sang yt-dlp.`,
+          { jobId: active.status.taskId, metadata: { fileId, httpStatus: outcome.httpStatus } }
+        );
+        return false;
+      }
+
+      const rawExt = extname(outcome.fileName).toLowerCase();
+      const safeExt = /\.(?:mp4|mkv|webm|mov|m4v)$/.test(rawExt) ? rawExt : '.mp4';
+      const stem = sanitizeFilename(basename(outcome.fileName, rawExt), `GoogleDrive_${fileId}`);
+      const targetPath = await nonConflictingPath(join(active.request.outputDirectory, `${stem}${safeExt}`));
+      try {
+        await renameWithRetry(outcome.partPath, targetPath, { jobId: active.status.taskId });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+        await copyFile(outcome.partPath, targetPath);
+        const [srcStat, dstStat] = await Promise.all([stat(outcome.partPath), stat(targetPath)]);
+        if (srcStat.size !== dstStat.size) {
+          await rm(targetPath, { force: true }).catch(() => undefined);
+          throw new Error('Dung lượng tệp Google Drive sau khi sao chép không khớp.');
+        }
+        await rm(outcome.partPath, { force: true }).catch(() => undefined);
+      }
+      active.status.title = stem;
+      active.status.outputPath = targetPath;
+      active.status.phase = 'processing';
+      active.status.progress = 99;
+      active.status.message = 'Đang kiểm tra tệp tải từ Google Drive API.';
+      this.publish(active);
+      await this.finishTask(active, 0);
+      return true;
+    } catch (error) {
+      if (active.controller.signal.aborted) throw error;
+      this.logger.warn(
+        'quick-download',
+        'QUICK_GOOGLE_DRIVE_API_ERROR',
+        `Lỗi tải Google Drive API (${error instanceof Error ? error.message : String(error)}); chuyển sang yt-dlp.`,
+        { jobId: active.status.taskId, metadata: { fileId } }
+      );
+      return false;
+    }
+  }
+
   private async execute(active: ActiveQuickTask, ytDlpPath: string, ffmpegPath: string): Promise<void> {
     const platform = detectQuickPlatform(active.request.url);
     try {
+      if (platform === 'google-drive' && (await this.tryGoogleDriveApiDownload(active))) {
+        return;
+      }
       while (true) {
         await this.waitPlatformRateLimitIfNeeded(active, platform);
         const attemptStartedAt = Date.now();
@@ -957,11 +1038,19 @@ export class QuickDownloadService {
             return;
           }
           if (classified.subtype === 'google_drive_access_denied') {
-            this.failTask(
-              active,
-              finalDownloadFailureMessage('google_drive_access_denied', 'Google Drive', joinedOutput),
-              null
-            );
+            if (!active.cookiesAttached && hasConfiguredCookies(this.cookieSettings())) {
+              active.cookiesAttached = true;
+              active.recentLines = [];
+              active.status.phase = 'preparing';
+              active.status.message = 'Google Drive từ chối tải ẩn danh (HTTP 403); đang thử lại kèm cookies đã cấu hình.';
+              this.publish(active);
+              continue;
+            }
+            const saEmail = this.googleDrive?.isConfigured() ? this.googleDrive.status().clientEmail : '';
+            const msg = saEmail
+              ? `Tệp Google Drive này chưa mở chia sẻ công khai và email dịch vụ ${saEmail} chưa có quyền xem (HTTP 403). Hãy chia sẻ tệp cho ${saEmail} (Người xem) hoặc đổi sang "Bất kỳ ai có đường liên kết", rồi bấm Tải lại.`
+              : finalDownloadFailureMessage('google_drive_access_denied', 'Google Drive', joinedOutput);
+            this.failTask(active, msg, null);
             await this.cleanupActive(active, false);
             return;
           }

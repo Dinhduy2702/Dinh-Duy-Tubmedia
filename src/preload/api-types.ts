@@ -5,6 +5,8 @@ import type {
   AttentionNotice,
   BrowserProfileOption,
   CookieConfigurationStatus,
+  GoogleDriveAuthStatus,
+  GoogleDriveConnectionCheck,
   DownloadLaneDraftInput,
   DownloadLaneInput,
   DownloadMergeInput,
@@ -98,6 +100,13 @@ export interface DesktopApi {
     clear(): Promise<CookieConfigurationStatus>;
     listBrowserProfiles(browser: AppSettings['cookiesBrowser']): Promise<BrowserProfileOption[]>;
   };
+  googleDrive: {
+    status(): Promise<GoogleDriveAuthStatus>;
+    saveFile(path: string): Promise<GoogleDriveAuthStatus>;
+    saveText(text: string): Promise<GoogleDriveAuthStatus>;
+    test(): Promise<GoogleDriveConnectionCheck>;
+    clear(): Promise<GoogleDriveAuthStatus>;
+  };
   dialogs: {
     chooseFolder(
       defaultPath?: string
@@ -110,6 +119,7 @@ export interface DesktopApi {
     } | null>;
     chooseTextFile(): Promise<{ path: string; text: string } | null>;
     chooseCookiesFile(): Promise<string | null>;
+    chooseJsonFile(): Promise<string | null>;
     chooseBackupFile(): Promise<string | null>;
     saveTextFile(input: {
       defaultName: string;

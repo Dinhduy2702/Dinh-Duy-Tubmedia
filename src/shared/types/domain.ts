@@ -713,3 +713,19 @@ export interface BrowserProfileOption {
   /** Hồ sơ Chrome đang coi là "dùng gần nhất" — gợi ý mặc định hợp lý nếu người dùng chưa từng chọn. */
   isLastUsed: boolean;
 }
+
+/** Trạng thái kết nối Google Drive bằng Tài khoản dịch vụ (Service Account JSON) để tải tệp riêng tư. */
+export interface GoogleDriveAuthStatus {
+  configured: boolean;
+  clientEmail: string;
+  projectId: string;
+  keyIdHint: string;
+  encrypted: boolean;
+  updatedAt: string | null;
+}
+
+export interface GoogleDriveConnectionCheck {
+  ok: boolean;
+  message: string;
+  clientEmail: string;
+}

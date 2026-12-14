@@ -48,6 +48,7 @@ import {
 import { hasUnsavedSettingsChanges, mergeExternalSettingsUpdate } from '@shared/utils/settings-draft';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { CookieManagerDialog } from '../components/CookieManagerDialog';
+import { GoogleDriveAuthSection } from '../components/GoogleDriveAuthSection';
 import { FolderField } from '../components/FolderField';
 import { InfoDisclosure } from '../components/InfoDisclosure';
 import { InfoHint } from '../components/InfoHint';
@@ -444,6 +445,7 @@ export function DownloadSettings({ settings, patch, setError }: { settings: AppS
     </Grid>
     <details className="settings-inline-note mt-3"><summary>Phương án khi Chrome/Edge khóa cookies<ChevronDown size={15}/></summary><p>Ứng dụng sẽ tạm dừng đúng hàng đợi; Firefox, dán trực tiếp hoặc tệp TXT là phương án thay thế.</p></details>
     <CookieManagerDialog open={cookieDialogOpen} onClose={() => setCookieDialogOpen(false)} onConfigured={async () => { const next = await window.desktop.settings.get(); patch('cookiesFilePath', next.cookiesFilePath); patch('cookiesBrowser', next.cookiesBrowser); patch('cookiesBrowserProfile', next.cookiesBrowserProfile); }}/>
+    <GoogleDriveAuthSection />
 
     <h3 className="mb-3 mt-7 font-black">Công cụ và mạng</h3>
     <Grid>

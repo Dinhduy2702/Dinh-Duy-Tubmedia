@@ -297,6 +297,7 @@ src/main/download/quick-download-command.ts
 src/main/download/quick-download-service.ts
 src/main/downloader/download-engine.ts
 src/main/downloader/format-probe.ts
+src/main/downloader/google-drive-service.ts
 src/main/downloader/ytdlp-arguments.ts
 src/main/downloader/ytdlp-cookie-arguments.ts
 src/main/downloader/ytdlp-js-runtime.ts
@@ -384,6 +385,7 @@ src/renderer/src/components/ErrorBanner.tsx
 src/renderer/src/components/ErrorReportButton.tsx
 src/renderer/src/components/FolderField.tsx
 src/renderer/src/components/FriendlyIssueCard.tsx
+src/renderer/src/components/GoogleDriveAuthSection.tsx
 src/renderer/src/components/GpuEncoderIssueNotice.tsx
 src/renderer/src/components/HoverTip.tsx
 src/renderer/src/components/InfoDisclosure.tsx
@@ -564,6 +566,7 @@ tests/integration/database.test.ts
 tests/integration/download-bot-check.test.ts
 tests/integration/download-existing-file-reuse.test.ts
 tests/integration/download-format-unavailable-v180.test.ts
+tests/integration/download-google-drive-auth.test.ts
 tests/integration/download-native-source-quality-v17.test.ts
 tests/integration/download-pacing-args.test.ts
 tests/integration/download-path-too-long.test.ts
@@ -701,6 +704,7 @@ tests/unit/fix6-diagnostics-ui.test.ts
 tests/unit/format-availability.test.ts
 tests/unit/format-probe-guard.test.ts
 tests/unit/gitignore-secrets.test.ts
+tests/unit/google-drive-service.test.ts
 tests/unit/hardware-cpu-count.test.ts
 tests/unit/hardware-recommendation.test.ts
 tests/unit/hardware-settings-hardening-v180.test.ts

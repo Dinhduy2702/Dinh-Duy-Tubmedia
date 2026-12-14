@@ -48,10 +48,18 @@ export const IPC = {
     clear: 'cookies:clear',
     listBrowserProfiles: 'cookies:list-browser-profiles'
   },
+  googleDrive: {
+    status: 'google-drive:status',
+    saveFile: 'google-drive:save-file',
+    saveText: 'google-drive:save-text',
+    test: 'google-drive:test',
+    clear: 'google-drive:clear'
+  },
   dialogs: {
     chooseFolder: 'dialogs:choose-folder',
     chooseTextFile: 'dialogs:choose-text-file',
     chooseCookiesFile: 'dialogs:choose-cookies-file',
+    chooseJsonFile: 'dialogs:choose-json-file',
     chooseBackupFile: 'dialogs:choose-backup-file',
     saveTextFile: 'dialogs:save-text-file'
   },

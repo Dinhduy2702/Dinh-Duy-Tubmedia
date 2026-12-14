@@ -264,6 +264,7 @@ export const downloadMergeSchema = z.object({
 });
 
 export const cookieTextSchema = z.object({ text: z.string().min(1).max(20_000_000) });
+export const googleDriveJsonTextSchema = z.object({ text: z.string().min(1).max(1_000_000) });
 export const clipboardTextSchema = z.object({ text: z.string().max(20_000_000) });
 export const saveTextFileSchema = z.object({
   defaultName: z.string().trim().min(1).max(220),

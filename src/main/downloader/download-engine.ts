@@ -38,6 +38,8 @@ import {
   isFfmpegFaststartSecondPassLine,
   parseFfmpegOutTimeSeconds
 } from '@shared/utils/ffmpeg-progress.js';
+import { sanitizeFilename } from '@shared/utils/filename.js';
+import type { GoogleDriveDownloadOutcome, GoogleDriveService } from './google-drive-service.js';
 import {
   browserCookieNotFoundMessage,
   classifyYtDlpFailure,
@@ -169,6 +171,7 @@ export class DownloadEngine {
   /** Tác vụ đang chạy lại sau khi tìm lại được video trong thư mục (tệp đã ghi nhớ bị mất) — chặn lặp vô hạn. */
   private readonly rediscoveringJobs = new Set<string>();
   private cookieJar: CookieJarStore | null = null;
+  private googleDrive: GoogleDriveService | null = null;
 
   /** yt-dlp nhận bản sao tạm của tệp cookies cho mỗi lượt (xem cookie-jar-store.ts). */
   private encodeSlotProvider: EncodeSlotProvider | null = null;
@@ -220,6 +223,33 @@ export class DownloadEngine {
 
   public setCookieJar(jar: CookieJarStore): void {
     this.cookieJar = jar;
+  }
+
+  public setGoogleDrive(service: GoogleDriveService): void {
+    this.googleDrive = service;
+  }
+
+  private async movePartFileToDestination(
+    partPath: string,
+    destinationPath: string,
+    job: QueueJob
+  ): Promise<void> {
+    try {
+      await renameWithRetry(partPath, destinationPath, {
+        jobId: job.id,
+        projectId: job.projectId
+      });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+    }
+    await copyFile(partPath, destinationPath);
+    const [srcStat, dstStat] = await Promise.all([stat(partPath), stat(destinationPath)]);
+    if (srcStat.size !== dstStat.size) {
+      await rm(destinationPath, { force: true }).catch(() => undefined);
+      throw new Error(`Dung lượng tệp sau khi chuyển sang thư mục tải không khớp (${dstStat.size}/${srcStat.size} byte).`);
+    }
+    await rm(partPath, { force: true }).catch(() => undefined);
   }
 
   public constructor(
@@ -1776,6 +1806,8 @@ export class DownloadEngine {
     let selectedBitrateKbps: number | null = null;
     let selectedVideoCodec: string | null = null;
     let selectedAudioCodec: string | null = null;
+    let googleDriveApiSucceeded = false;
+    let googleDriveApiFallback: Extract<GoogleDriveDownloadOutcome, { kind: 'fallback' }> | null = null;
     let latestProgress: DownloadProgress = {
       percent: 0,
       speed: null,
@@ -1783,6 +1815,87 @@ export class DownloadEngine {
       stage: 'analyzing',
       displayName: cleanExternalText(source.title) ?? source.originalUrl
     };
+
+    // Tầng 1 Google Drive: ưu tiên tải trực tiếp qua Google Drive API v3 bằng khóa Tài khoản dịch vụ đã nạp
+    // (ổn định, tải được cả tệp riêng tư chia sẻ cho email dịch vụ, hỗ trợ Range resume). Nếu tệp chưa chia sẻ
+    // cho email dịch vụ hoặc API báo lỗi -> rơi êm về yt-dlp công khai / dự phòng Cookies bên dưới.
+    if (source.platform === 'google-drive' && source.mediaId && this.googleDrive?.isConfigured()) {
+      const drivePartPath = join(workFolder, `gdrive-${source.mediaId}.part`);
+      try {
+        const driveOutcome = await this.googleDrive.downloadFile({
+          fileId: source.mediaId,
+          partPath: drivePartPath,
+          signal,
+          onProgress: (progress) => {
+            latestProgress = {
+              percent: progress.percent,
+              speed: progress.speed,
+              etaSeconds: progress.etaSeconds,
+              stage: 'downloading',
+              displayName: progress.displayName
+            };
+            onProgress(latestProgress);
+          }
+        });
+        if (driveOutcome.kind === 'downloaded') {
+          const rawExt = extname(driveOutcome.fileName).toLowerCase();
+          const safeExt = /\.(?:mp4|mkv|webm|mov|m4v)$/.test(rawExt) ? rawExt : '.mp4';
+          const rawStem = cleanExternalText(basename(driveOutcome.fileName, rawExt)) ?? UNTITLED_DOWNLOAD_NAME;
+          const sanitizedStem = sanitizeFilename(rawStem, UNTITLED_DOWNLOAD_NAME);
+          const trimmedStem =
+            namePlan.kind === 'title'
+              ? Buffer.from(sanitizedStem, 'utf8').subarray(0, namePlan.titleBytes).toString('utf8').trim() || UNTITLED_DOWNLOAD_NAME
+              : UNTITLED_DOWNLOAD_NAME;
+          const desiredFileName = `${trimmedStem}${qualityTag} [${source.mediaId}]${nameTail}${safeExt}`;
+          const targetPath = await nonConflictingPath(join(project.sourceFolder, desiredFileName));
+          await this.movePartFileToDestination(driveOutcome.partPath, targetPath, job);
+          finalPath = targetPath;
+          title = rawStem;
+          resolvedId = source.mediaId;
+          selectedFormatId = 'google-drive-api';
+          selectedExpectedBytes = driveOutcome.totalBytes;
+          selectedExpectedBytesKind = 'exact';
+          googleDriveApiSucceeded = true;
+          this.logger.info(
+            'download',
+            'GOOGLE_DRIVE_API_DOWNLOADED',
+            `Đã tải tệp trực tiếp qua Google Drive API: ${basename(targetPath)}`,
+            {
+              jobId: job.id,
+              projectId: project.id,
+              metadata: { path: targetPath, fileId: source.mediaId, totalBytes: driveOutcome.totalBytes }
+            }
+          );
+        } else {
+          googleDriveApiFallback = driveOutcome;
+          this.logger.info(
+            'download',
+            'GOOGLE_DRIVE_API_FALLBACK',
+            `Google Drive API không lấy được tệp (${driveOutcome.reason}); chuyển sang tải bằng yt-dlp.`,
+            {
+              jobId: job.id,
+              projectId: project.id,
+              metadata: { fileId: source.mediaId, httpStatus: driveOutcome.httpStatus, clientEmail: driveOutcome.clientEmail }
+            }
+          );
+        }
+      } catch (error) {
+        if (signal.aborted) throw error;
+        const msg = error instanceof Error ? error.message : String(error);
+        googleDriveApiFallback = {
+          kind: 'fallback',
+          httpStatus: null,
+          reason: msg,
+          clientEmail: this.googleDrive.status().clientEmail
+        };
+        this.logger.warn(
+          'download',
+          'GOOGLE_DRIVE_API_ERROR_FALLBACK',
+          `Lỗi khi tải qua Google Drive API (${msg}); chuyển sang yt-dlp dự phòng.`,
+          { jobId: job.id, projectId: project.id, metadata: { fileId: source.mediaId } }
+        );
+      }
+    }
     const ytdlpNotes = createYtDlpNoteCollector();
     const parseLine = (line: string): void => {
       ytdlpNotes.push(line);
@@ -1887,73 +2000,80 @@ export class DownloadEngine {
 
     // yt-dlp ghi ngược tệp --cookies sau mỗi lần chạy: trao cho lượt này một BẢN SAO riêng, rồi chỉ ghi ngược
     // vào tệp gốc khi lượt này không lỗi cookies (cookie-jar-store.ts).
-    const cookieLease =
-      attachConfiguredCookies && this.cookieJar ? await this.cookieJar.lease(appSettings) : null;
-    if (cookieLease) args.splice(0, args.length, ...withLeasedCookieFile(args, cookieLease));
-    let cookieOutcome: CookieRunOutcome = 'aborted';
-    let result: Awaited<ReturnType<ProcessManager['run']>>;
-    try {
-      const ytdlpExecutablePath = ytdlp.executablePath;
-      const runYtDlp = (args: string[]) =>
-        this.processes.run({
-          jobId: job.id,
-          projectId: project.id,
-          tool: 'yt-dlp',
-          executablePath: ytdlpExecutablePath,
-          // --ignore-config đứng đầu, URL đứng cuối sau "--": URL không bao giờ bị hiểu là tùy chọn.
-          args: buildSafeYtDlpArguments(args, source.originalUrl),
-          priority: resource.processPriority,
-          timeoutMs: 48 * 60 * 60 * 1000,
-          signal,
-          onStdoutLine: parseLine,
-          onStderrLine: parseLine
-        });
-      result = await runYtDlp(args);
-      // 2026-10-27: chặn chống bot ("not a bot") KHÔNG phải lỗi cookie → vẫn ghi ngược cookie YouTube vừa xoay vòng trong lượt
-      // này. Trước đây bỏ bản xoay vòng đi, lượt sau dùng bản cũ — dễ khiến YouTube thu hồi phiên thật.
-      const runFailure =
-        result.code === 0
-          ? null
-          : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`, {
-              platform: source.platform,
-              progressPercent: latestProgress.percent
-            });
-      // BUG #3: Khi video YouTube công khai (chưa gắn cookie) gặp bot_check ở client mặc định,
-      // thử 1 lượt fallback không cookie bằng tổ hợp client hợp pháp + deno sạch trước khi đụng cookie (có thể đã hỏng).
-      if (
-        result.code !== 0 &&
-        !signal.aborted &&
-        !attachConfiguredCookies &&
-        source.platform === 'youtube' &&
-        runFailure?.subtype === 'bot_check'
-      ) {
-        this.logger.info(
-          'download',
-          'YOUTUBE_PUBLIC_CLIENT_FALLBACK',
-          'YouTube tạm chặn ở client mặc định; thử thêm 1 lượt không cookie bằng player_client dự phòng hợp pháp + deno trước khi dùng cookies.',
-          { jobId: job.id, projectId: project.id }
-        );
-        const fallbackResult = await runYtDlp([...args, '--extractor-args', 'youtube:player_client=tv,android_vr,mweb']);
-        if (fallbackResult.code === 0 && finalPath) {
-          result = fallbackResult;
+    let result: Awaited<ReturnType<ProcessManager['run']>> = {
+      code: 0,
+      stdoutTail: '',
+      stderrTail: '',
+      durationMs: 0
+    };
+    if (!googleDriveApiSucceeded) {
+      const cookieLease =
+        attachConfiguredCookies && this.cookieJar ? await this.cookieJar.lease(appSettings) : null;
+      if (cookieLease) args.splice(0, args.length, ...withLeasedCookieFile(args, cookieLease));
+      let cookieOutcome: CookieRunOutcome = 'aborted';
+      try {
+        const ytdlpExecutablePath = ytdlp.executablePath;
+        const runYtDlp = (args: string[]) =>
+          this.processes.run({
+            jobId: job.id,
+            projectId: project.id,
+            tool: 'yt-dlp',
+            executablePath: ytdlpExecutablePath,
+            // --ignore-config đứng đầu, URL đứng cuối sau "--": URL không bao giờ bị hiểu là tùy chọn.
+            args: buildSafeYtDlpArguments(args, source.originalUrl),
+            priority: resource.processPriority,
+            timeoutMs: 48 * 60 * 60 * 1000,
+            signal,
+            onStdoutLine: parseLine,
+            onStderrLine: parseLine
+          });
+        result = await runYtDlp(args);
+        // 2026-10-27: chặn chống bot ("not a bot") KHÔNG phải lỗi cookie → vẫn ghi ngược cookie YouTube vừa xoay vòng trong lượt
+        // này. Trước đây bỏ bản xoay vòng đi, lượt sau dùng bản cũ — dễ khiến YouTube thu hồi phiên thật.
+        const runFailure =
+          result.code === 0
+            ? null
+            : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`, {
+                platform: source.platform,
+                progressPercent: latestProgress.percent
+              });
+        // BUG #3: Khi video YouTube công khai (chưa gắn cookie) gặp bot_check ở client mặc định,
+        // thử 1 lượt fallback không cookie bằng tổ hợp client hợp pháp + deno sạch trước khi đụng cookie (có thể đã hỏng).
+        if (
+          result.code !== 0 &&
+          !signal.aborted &&
+          !attachConfiguredCookies &&
+          source.platform === 'youtube' &&
+          runFailure?.subtype === 'bot_check'
+        ) {
+          this.logger.info(
+            'download',
+            'YOUTUBE_PUBLIC_CLIENT_FALLBACK',
+            'YouTube tạm chặn ở client mặc định; thử thêm 1 lượt không cookie bằng player_client dự phòng hợp pháp + deno trước khi dùng cookies.',
+            { jobId: job.id, projectId: project.id }
+          );
+          const fallbackResult = await runYtDlp([...args, '--extractor-args', 'youtube:player_client=tv,android_vr,mweb']);
+          if (fallbackResult.code === 0 && finalPath) {
+            result = fallbackResult;
+          }
         }
+        const effectiveFailure =
+          result.code === 0
+            ? null
+            : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`, {
+                platform: source.platform,
+                progressPercent: latestProgress.percent
+              });
+        cookieOutcome = signal.aborted
+          ? 'aborted'
+          : result.code === 0
+            ? 'success'
+            : effectiveFailure?.category === 'authentication' && effectiveFailure.subtype !== 'bot_check'
+              ? 'cookie-failure'
+              : 'other-failure';
+      } finally {
+        await cookieLease?.release(cookieOutcome);
       }
-      const effectiveFailure =
-        result.code === 0
-          ? null
-          : classifyYtDlpFailure(`${result.stderrTail}\n${result.stdoutTail}`, {
-              platform: source.platform,
-              progressPercent: latestProgress.percent
-            });
-      cookieOutcome = signal.aborted
-        ? 'aborted'
-        : result.code === 0
-          ? 'success'
-          : effectiveFailure?.category === 'authentication' && effectiveFailure.subtype !== 'bot_check'
-            ? 'cookie-failure'
-            : 'other-failure';
-    } finally {
-      await cookieLease?.release(cookieOutcome);
     }
     if (result.code === 0 && finalPath) {
       // P4: lưu lời nhắn của yt-dlp cả khi tải thành công (trước đây chỉ khi lỗi) — mảnh bị thử lại/bỏ qua mà yt-dlp vẫn báo
@@ -2173,6 +2293,27 @@ export class DownloadEngine {
 
         if (failure.subtype === 'unsupported_url') {
           throw new DownloadFailedError(unsupportedSourceUrlMessage(), false, failureDetails);
+        }
+
+        if (failure.subtype === 'google_drive_access_denied') {
+          // Tầng 2 dự phòng Cookies cho Google Drive: nếu chưa gắn cookies và máy đã cấu hình cookies → thử lại 1 lần kèm cookies.
+          // Nếu đã gắn cookies rồi mà vẫn bị 403/401 → dừng riêng video này (KHÔNG đánh CookiesExpiredError làm hỏng hàng đợi YouTube).
+          if (!attachConfiguredCookies && hasConfiguredCookies(appSettings)) {
+            this.cookieRequiredJobs.add(job.id);
+            this.logger.info(
+              'download',
+              'GOOGLE_DRIVE_COOKIE_RETRY',
+              'Google Drive từ chối tải ẩn danh (HTTP 403/401); thử lại 1 lần kèm cookies đã cấu hình.',
+              { jobId: job.id, projectId: project.id }
+            );
+            throw new RetryWithConfiguredCookiesError(failureDetails);
+          }
+          const serviceEmail = googleDriveApiFallback?.clientEmail;
+          const driveMessage = serviceEmail
+            ? `Tệp Google Drive này chưa mở chia sẻ công khai và email dịch vụ ${serviceEmail} chưa được cấp quyền xem (HTTP 403). ` +
+              `Hãy chia sẻ tệp/thư mục trên Google Drive cho ${serviceEmail} (quyền Người xem) hoặc đổi sang "Bất kỳ ai có đường liên kết", rồi bấm Thử lại.`
+            : finalDownloadFailureMessage('google_drive_access_denied', 'Google Drive', text);
+          throw new DownloadFailedError(driveMessage, false, failureDetails);
         }
 
         // 2026-10-27: nêu nguyên nhân cụ thể + tên nền tảng (định dạng không khớp chất lượng, đang phát trực tiếp, 404/410…).

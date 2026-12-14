@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { app, safeStorage } from 'electron';
 import { join, parse } from 'node:path';
 import { AppDatabase } from '../database/database.js';
 import { ProjectRepository } from '../database/repositories/project-repository.js';
@@ -21,6 +21,7 @@ import { FileVerifier } from '../media/file-verifier.js';
 import { QuarantineService } from '../media/quarantine-service.js';
 import { readDevelopmentEnvironment } from '../runtime/development-environment.js';
 import { DownloadEngine } from '../downloader/download-engine.js';
+import { GoogleDriveService } from '../downloader/google-drive-service.js';
 import { ClipEngine } from '../clips/clip-engine.js';
 import { NormalizeEngine } from '../normalize/normalize-engine.js';
 import { TimelineService } from '../merge/timeline-service.js';
@@ -71,6 +72,19 @@ export class AppContext {
   public readonly settings = new SettingsService(this.settingsRepo, this.hardware, this.logger);
   /** Một kho cookies dùng chung: bản sao tạm cho yt-dlp + trạng thái "app ghi lần cuối" (Đợt 1 mục 3). */
   public readonly cookieJar = new CookieJarStore(join(this.userData, 'security'));
+  public readonly googleDrive = new GoogleDriveService(this.userData, {
+    cipher: {
+      available: () => {
+        try {
+          return safeStorage.isEncryptionAvailable();
+        } catch {
+          return false;
+        }
+      },
+      encrypt: (plainText: string) => safeStorage.encryptString(plainText).toString('base64'),
+      decrypt: (cipherText: string) => safeStorage.decryptString(Buffer.from(cipherText, 'base64'))
+    }
+  });
   public readonly cookies = new CookieService(this.userData, this.settings, this.cookieJar);
   public readonly projects = new ProjectService(this.projectRepo, this.paths);
   public readonly input = new InputService(this.itemRepo);
@@ -225,6 +239,8 @@ export class AppContext {
     // Mọi nơi chạy yt-dlp có cookies đều mượn bản sao tạm từ CÙNG một kho (cookie-jar-store.ts).
     this.downloader.setCookieJar(this.cookieJar);
     this.quickDownload.setCookieJar(this.cookieJar);
+    this.downloader.setGoogleDrive(this.googleDrive);
+    this.quickDownload.setGoogleDrive(this.googleDrive);
     this.previewFrame.setCookieJar(this.cookieJar);
     this.queue.setCookieJar(this.cookieJar);
     // 2026-11-02 (chống lag): loại ổ thật (HDD/SSD) của máy đang chạy cho ngưỡng ổ bận.

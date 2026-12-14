@@ -58,10 +58,18 @@ const api: DesktopApi = {
     clear: () => invoke(IPC.cookies.clear),
     listBrowserProfiles: (browser) => invoke(IPC.cookies.listBrowserProfiles, { browser })
   },
+  googleDrive: {
+    status: () => invoke(IPC.googleDrive.status),
+    saveFile: (path) => invoke(IPC.googleDrive.saveFile, { path }),
+    saveText: (text) => invoke(IPC.googleDrive.saveText, { text }),
+    test: () => invoke(IPC.googleDrive.test),
+    clear: () => invoke(IPC.googleDrive.clear)
+  },
   dialogs: {
     chooseFolder: (defaultPath) => invoke(IPC.dialogs.chooseFolder, defaultPath ? { defaultPath } : {}),
     chooseTextFile: () => invoke(IPC.dialogs.chooseTextFile),
     chooseCookiesFile: () => invoke(IPC.dialogs.chooseCookiesFile),
+    chooseJsonFile: () => invoke(IPC.dialogs.chooseJsonFile),
     chooseBackupFile: () => invoke(IPC.dialogs.chooseBackupFile),
     saveTextFile: (input) => invoke(IPC.dialogs.saveTextFile, input)
   },

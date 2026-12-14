@@ -14,6 +14,7 @@ import {
   chooseFolderSchema,
   clipboardTextSchema,
   cookieTextSchema,
+  googleDriveJsonTextSchema,
   downloadLaneSchema,
   downloadMergeSchema,
   downloadLaneDraftSchema,
@@ -314,6 +315,12 @@ export function registerIpc(ctx: AppContext): void {
     ctx.cookies.listBrowserProfiles(browser)
   );
 
+  noArgs(IPC.googleDrive.status, () => ctx.googleDrive.status());
+  handle(IPC.googleDrive.saveFile, showPathSchema, ({ path }) => ctx.googleDrive.saveJsonFile(path));
+  handle(IPC.googleDrive.saveText, googleDriveJsonTextSchema, ({ text }) => ctx.googleDrive.saveJsonText(text));
+  noArgs(IPC.googleDrive.test, () => ctx.googleDrive.testConnection());
+  noArgs(IPC.googleDrive.clear, () => ctx.googleDrive.clear());
+
   handle(IPC.dialogs.chooseFolder, chooseFolderSchema, async ({ defaultPath }) => {
     const result = await dialog.showOpenDialog({
       ...(defaultPath ? { defaultPath } : {}),
@@ -336,6 +343,13 @@ export function registerIpc(ctx: AppContext): void {
     const result = await dialog.showOpenDialog({
       properties: ['openFile'],
       filters: [{ name: 'Cookies (Netscape hoặc JSON)', extensions: ['txt', 'json'] }]
+    });
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
+  noArgs(IPC.dialogs.chooseJsonFile, async () => {
+    const result = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      filters: [{ name: 'Tệp khóa Google Service Account (JSON)', extensions: ['json'] }]
     });
     return result.canceled ? null : (result.filePaths[0] ?? null);
   });
