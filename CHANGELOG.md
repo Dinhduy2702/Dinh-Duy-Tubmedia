@@ -1,3 +1,11 @@
+# Tubmedia 1.8.3
+
+- Chia CPU thông minh và kìm trần cứng ở tầng nhân Windows khi ghép nhiều video cùng lúc để máy vẫn mượt khi xem YouTube, edit CapCut hoặc chạy máy ảo/giả lập:
+  - Bổ sung nhóm giới hạn CPU cứng riêng ở tầng hệ điều hành Windows (`JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP`) cho toàn bộ tiến trình FFmpeg ghép, chuẩn hóa và cắt đoạn (tách biệt hoàn toàn với nhóm mã hóa nền CapCut).
+  - Chế độ mặc định **Tự động nhường máy** tự đo tải của các ứng dụng bạn đang sử dụng và co giãn trần CPU của bước ghép (tối đa 60% khi máy rảnh, tự hạ xuống 20–40% khi bạn đang xem YouTube, edit CapCut hoặc chạy Virtual) để máy không bao giờ bị kéo lên 100% CPU gây giật.
+  - Khi chạy ghép từ 2 video trở lên cùng lúc, ứng dụng tự giới hạn mỗi quy trình chỉ chạy 1 bước chuẩn hóa/đóng gói mỗi lúc và chia đều số luồng FFmpeg trong ngân sách an toàn để chống nghẽn CPU và ổ đĩa.
+  - Thêm mục **Giới hạn CPU khi ghép video** ngay trong **Cài đặt** (*Tự động nhường máy* / *Siêu nhẹ 30%* / *Cân bằng 50%* / *Nhanh 70%* / *Không giới hạn*) có hiệu lực tức thì ngay cả khi video đang ghép.
+
 # Tubmedia 1.8.2
 
 - Tải video Google Drive riêng tư ổn định bằng khóa Tài khoản dịch vụ (Service Account JSON) và báo lỗi đúng nguyên nhân:
