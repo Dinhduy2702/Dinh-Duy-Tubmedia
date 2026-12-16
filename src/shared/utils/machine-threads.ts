@@ -1,4 +1,4 @@
-import type { ResourceProfile } from '../types/domain.js';
+import type { MergeCpuLimitMode, ResourceProfile } from '../types/domain.js';
 import { isManagedAutoOrDownloadProfileId } from './disk-space-policy.js';
 
 /**
@@ -126,4 +126,86 @@ export function defaultFfmpegThreadArgs(
     '-filter_complex_threads',
     String(filterComplexThreads)
   ];
+}
+
+/**
+ * Tính trần cứng % CPU (Windows Job Object HARD_CAP) cho toàn bộ nhóm FFmpeg Ghép/Chuẩn hóa/Cắt đoạn.
+ * - 'auto' (mặc định): nhường CPU chủ động cho người dùng xem YouTube, edit CapCut hoặc chạy giả lập/Virtual:
+ *   + máy > 4 luồng: tối đa 60% lúc rảnh, tự hạ theo (65 - tải khác), sàn 20%.
+ *   + máy <= 4 luồng: tối đa 55% lúc rảnh, tự hạ theo (65 - tải khác), sàn 25%.
+ * - '30' | '50' | '70': mức trần cố định theo người dùng chọn.
+ * - 'unlimited': gỡ trần (null).
+ */
+export function computeMergeCpuCapPercent(
+  logicalCpus: number,
+  otherCpuPercent: number,
+  mode: MergeCpuLimitMode = 'auto'
+): number | null {
+  if (mode === 'unlimited') return null;
+  if (mode === '30') return 30;
+  if (mode === '50') return 50;
+  if (mode === '70') return 70;
+  const safeCpus = Math.max(1, Math.trunc(logicalCpus));
+  const other = Number.isFinite(otherCpuPercent) ? Math.max(0, Math.min(100, otherCpuPercent)) : 0;
+  if (safeCpus <= 4) {
+    return Math.max(25, Math.min(55, Math.round(65 - other)));
+  }
+  return Math.max(20, Math.min(60, Math.round(65 - other)));
+}
+
+/**
+ * Chia ngân sách worker và số luồng FFmpeg hợp lý khi có nhiều quy trình ghép chạy đồng thời
+ * (hoặc khi người dùng bật chế độ siêu nhẹ '30' / '50').
+ */
+export function withConcurrentMergeBudget<T extends ResourceProfile>(
+  profile: T,
+  logicalCpus: number,
+  concurrentMerges: number,
+  mode: MergeCpuLimitMode = 'auto'
+): T {
+  const safeCpus = Math.max(1, Math.trunc(logicalCpus));
+  const parallel = Math.max(1, Math.trunc(concurrentMerges));
+  if (parallel <= 1 && mode !== '30' && mode !== '50') {
+    return profile;
+  }
+
+  const ratio =
+    mode === '30'
+      ? 0.3
+      : mode === '50'
+        ? 0.5
+        : mode === '70'
+          ? 0.7
+          : mode === 'unlimited'
+            ? 0.9
+            : 0.55;
+  const totalThreadBudget = Math.max(2, Math.floor(safeCpus * ratio));
+  const perMergeThreads = Math.max(2, Math.floor(totalThreadBudget / parallel));
+  const nextNormalizeWorkers = parallel >= 2 || mode === '30' ? 1 : profile.normalizeWorkers;
+  const nextRemuxWorkers = parallel >= 2 || mode === '30' ? 1 : profile.remuxWorkers;
+  const nextFfmpegThreads = Math.max(1, Math.min(profile.ffmpegThreads, perMergeThreads));
+  const nextFilterThreads = Math.max(1, Math.min(profile.filterThreads, Math.max(1, Math.floor(nextFfmpegThreads / 2))));
+  const nextFilterComplexThreads = Math.max(
+    1,
+    Math.min(profile.filterComplexThreads, Math.max(1, Math.floor(nextFfmpegThreads / 2)))
+  );
+
+  if (
+    nextNormalizeWorkers === profile.normalizeWorkers &&
+    nextRemuxWorkers === profile.remuxWorkers &&
+    nextFfmpegThreads === profile.ffmpegThreads &&
+    nextFilterThreads === profile.filterThreads &&
+    nextFilterComplexThreads === profile.filterComplexThreads
+  ) {
+    return profile;
+  }
+
+  return {
+    ...profile,
+    normalizeWorkers: nextNormalizeWorkers,
+    remuxWorkers: nextRemuxWorkers,
+    ffmpegThreads: nextFfmpegThreads,
+    filterThreads: nextFilterThreads,
+    filterComplexThreads: nextFilterComplexThreads
+  };
 }

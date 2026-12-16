@@ -2243,6 +2243,7 @@ export class MergeEngine {
           pending
         ],
         priority: resource.processPriority,
+        cpuCapGroup: 'merge-encode',
         signal,
         timeoutMs: 24 * 60 * 60 * 1000,
         stallTimeoutMs: FFMPEG_PROGRESS_STALL_TIMEOUT_MS,
@@ -2385,6 +2386,7 @@ export class MergeEngine {
         // tỉ lệ tự nhiên "chậm lại" ngay sau khi ghép nhanh trên hồ sơ "Toàn bộ hiệu năng". Dùng đúng cùng
         // một mức ưu tiên với bước ghép chính.
         priority: resource.processPriority,
+        cpuCapGroup: 'merge-encode',
         signal,
         timeoutMs: 24 * 60 * 60 * 1000,
         stallTimeoutMs: FFMPEG_PROGRESS_STALL_TIMEOUT_MS,

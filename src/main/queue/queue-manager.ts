@@ -64,7 +64,12 @@ import type { ClipEngine } from '../clips/clip-engine.js';
 import type { MergeEngine } from '../merge/merge-engine.js';
 import type { ProcessManager } from '../processes/process-manager.js';
 import { withMachineFfmpegThreads } from '../settings/resource-machine-threads.js';
-import { effectiveMergeWorkflowCap, withMachineMergeWorkers } from '@shared/utils/machine-threads.js';
+import {
+  computeMergeCpuCapPercent,
+  effectiveMergeWorkflowCap,
+  withConcurrentMergeBudget,
+  withMachineMergeWorkers
+} from '@shared/utils/machine-threads.js';
 import { EncodeCpuMonitor } from './encode-cpu-monitor.js';
 import type { Logger } from '../logging/logger.js';
 import {
@@ -346,6 +351,10 @@ export class QueueManager {
   private smoothedOtherCpuPercent = 20;
   private lastEncodeCapSyncAt = 0;
   private lastAppliedEncodeCapPercent: number | null = null;
+  private lastMergeEncodeCpu = 0;
+  private smoothedMergeOtherCpuPercent = 20;
+  private lastMergeCapSyncAt = 0;
+  private lastAppliedMergeCapPercent: number | null = null;
   private startupReadyResolve: (() => void) | null = null;
   private readonly startupReady = new Promise<void>((resolve) => {
     this.startupReadyResolve = resolve;
@@ -723,6 +732,7 @@ export class QueueManager {
     this.encodesRunning = 0;
     this.encodeHolders.clear();
     this.updateBackgroundEncodeCpuCap(Date.now(), true);
+    this.updateMergeCpuCap(Date.now(), true, 0);
     if (this.tempSweepTimer) clearInterval(this.tempSweepTimer);
     this.tempSweepTimer = null;
     for (const active of this.active.values()) {
@@ -1680,15 +1690,65 @@ export class QueueManager {
     setCap.call(this.processes, nextCap, logicalCpus);
   }
 
-  private backgroundEncodeCpuPercent(): number {
-    if (!this.encodeHolders.size) {
+  private activeMergeEncodeJobIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const entry of this.active.values()) {
+      if (entry.job.type === 'merge' || entry.job.type === 'clip' || entry.job.type === 'normalize') {
+        ids.add(entry.job.id);
+      }
+    }
+    return ids;
+  }
+
+  private updateMergeCpuCap(now: number, force = false, explicitActiveCount?: number): void {
+    const setCap = (this.processes as Partial<Pick<ProcessManager, 'setMergeCpuCap'>>).setMergeCpuCap;
+    if (!setCap) return;
+    const logicalCpus = Math.max(1, cpus().length);
+    const activeCount = explicitActiveCount ?? this.activeMergeEncodeJobIds().size;
+    if (activeCount <= 0) {
+      if (this.lastAppliedMergeCapPercent !== null) {
+        this.lastAppliedMergeCapPercent = null;
+        this.lastMergeCapSyncAt = now;
+        setCap.call(this.processes, null, logicalCpus);
+      }
+      return;
+    }
+    if (!force && this.lastAppliedMergeCapPercent !== null && now - this.lastMergeCapSyncAt < 2_000) {
+      return;
+    }
+    const mode = this.settings.get().mergeCpuLimitMode ?? 'auto';
+    const nextCap = computeMergeCpuCapPercent(logicalCpus, this.smoothedMergeOtherCpuPercent, mode);
+    if (nextCap === null) {
+      if (this.lastAppliedMergeCapPercent !== null) {
+        this.lastAppliedMergeCapPercent = null;
+        this.lastMergeCapSyncAt = now;
+        setCap.call(this.processes, null, logicalCpus);
+      }
+      return;
+    }
+    if (!force && this.lastAppliedMergeCapPercent !== null && Math.abs(nextCap - this.lastAppliedMergeCapPercent) < 2) {
+      return;
+    }
+    this.lastAppliedMergeCapPercent = nextCap;
+    this.lastMergeCapSyncAt = now;
+    setCap.call(this.processes, nextCap, logicalCpus);
+  }
+
+  private sampleAppFfmpegCpuPercents(): { encodeCpu: number; mergeCpu: number } {
+    const mergeJobIds = this.activeMergeEncodeJobIds();
+    if (!this.encodeHolders.size && !mergeJobIds.size) {
       this.encodeCpu.stop();
-      return 0;
+      return { encodeCpu: 0, mergeCpu: 0 };
     }
     this.encodeCpu.ensureRunning();
-    const pids =
-      (this.processes as Partial<Pick<ProcessManager, 'lowPriorityPids'>>).lowPriorityPids?.(this.encodeHolders, 'ffmpeg') ?? [];
-    return this.encodeCpu.machinePercentOf(pids, cpus().length);
+    const lowPids = (this.processes as Partial<Pick<ProcessManager, 'lowPriorityPids'>>).lowPriorityPids;
+    const logicalCpus = Math.max(1, cpus().length);
+    const encodePids = this.encodeHolders.size ? (lowPids?.call(this.processes, this.encodeHolders, 'ffmpeg') ?? []) : [];
+    const mergePids = mergeJobIds.size ? (lowPids?.call(this.processes, mergeJobIds, 'ffmpeg') ?? []) : [];
+    return {
+      encodeCpu: encodePids.length ? this.encodeCpu.machinePercentOf(encodePids, logicalCpus) : 0,
+      mergeCpu: mergePids.length ? this.encodeCpu.machinePercentOf(mergePids, logicalCpus) : 0
+    };
   }
 
   /**
@@ -1844,15 +1904,26 @@ export class QueueManager {
     const cpuPercent = this.cpuPercent();
     this.lastCpuPercent = cpuPercent;
     // Sửa B: việc tải chỉ xét phần CPU KHÔNG phải của bản mã hoá nền (vẫn chặn nếu phần còn lại cao).
-    this.lastBackgroundEncodeCpu = Math.min(cpuPercent, Math.max(0, this.backgroundEncodeCpuPercent()));
+    const sampledFfmpeg = this.sampleAppFfmpegCpuPercents();
+    this.lastBackgroundEncodeCpu = Math.min(cpuPercent, Math.max(0, sampledFfmpeg.encodeCpu));
+    this.lastMergeEncodeCpu = Math.min(cpuPercent, Math.max(0, sampledFfmpeg.mergeCpu));
     const downloadCpuPercent = cpuPercent - this.lastBackgroundEncodeCpu;
     const estimatedEncodeCpu =
       this.encodesRunning > 0 && this.lastBackgroundEncodeCpu === 0 && this.lastAppliedEncodeCapPercent !== null
         ? Math.min(cpuPercent, this.lastAppliedEncodeCapPercent)
         : this.lastBackgroundEncodeCpu;
+    const activeMergeCount = this.activeMergeEncodeJobIds().size;
+    const estimatedMergeCpu =
+      activeMergeCount > 0 && this.lastMergeEncodeCpu === 0 && this.lastAppliedMergeCapPercent !== null
+        ? Math.min(cpuPercent, this.lastAppliedMergeCapPercent)
+        : this.lastMergeEncodeCpu;
     const rawOtherCpu = Math.max(0, cpuPercent - estimatedEncodeCpu);
     this.smoothedOtherCpuPercent = this.smoothedOtherCpuPercent * 0.65 + rawOtherCpu * 0.35;
-    this.updateBackgroundEncodeCpuCap(Date.now());
+    const rawMergeOtherCpu = Math.max(0, cpuPercent - estimatedEncodeCpu - estimatedMergeCpu);
+    this.smoothedMergeOtherCpuPercent = this.smoothedMergeOtherCpuPercent * 0.65 + rawMergeOtherCpu * 0.35;
+    const capNow = Date.now();
+    this.updateBackgroundEncodeCpuCap(capNow);
+    this.updateMergeCpuCap(capNow, false, activeMergeCount);
     // VẤN ĐỀ 2 mục 1 (2026-09-22): lấy mẫu bộ điều tiết CHO MỌI HỒ SƠ đang có tác vụ hoạt động, MỖI LƯỢT
     // tick — không chỉ khi có tác vụ đang CHỜ được xét (resourcesAllow). Nếu chỉ lấy mẫu lúc xét tác vụ
     // chờ, một hàng đợi có tác vụ chờ luôn bị chặn bởi giới hạn SỐ WORKER (không phải CPU) sẽ không bao
@@ -3700,6 +3771,13 @@ export class QueueManager {
     const legacyPendingPaths = Array.isArray(job.input.legacyPendingPaths)
       ? job.input.legacyPendingPaths.filter((value): value is string => typeof value === 'string')
       : [];
+    const activeMerges = Math.max(
+      1,
+      [...this.active.values()].filter((entry) => entry.job.type === 'merge').length
+    );
+    const mergeCpuMode = this.settings.get().mergeCpuLimitMode ?? 'auto';
+    const mergeProfile = withConcurrentMergeBudget(profile, cpus().length, activeMerges, mergeCpuMode);
+    this.updateMergeCpuCap(Date.now(), true, Math.max(activeMerges, this.activeMergeEncodeJobIds().size));
     const result = await this.merger.merge(
       job,
       inputs,
@@ -3707,7 +3785,7 @@ export class QueueManager {
       project.tempFolder,
       project.finalFileName,
       quality,
-      profile,
+      mergeProfile,
       signal,
       exportTimelineTxt,
       (progress) => {
@@ -3749,7 +3827,7 @@ export class QueueManager {
         project.aspectRatio,
         dirname(result.video),
         project.finalFileName,
-        profile,
+        mergeProfile,
         signal,
         (progress) => {
           this.updateProgress(job.id, progress.percent, progress.speed, progress.etaSeconds, 'merging', false, {
@@ -4622,6 +4700,7 @@ export class QueueManager {
     this.autoListsCache = null;
     this.globalDownloadCapCache = null;
     this.loadGovernors.clear();
+    this.updateMergeCpuCap(Date.now(), true);
     this.diskRecoveryChecks.clear();
     if (!this.settings.get().downloadAdaptiveBoost) {
       this.diskBusy.stop();

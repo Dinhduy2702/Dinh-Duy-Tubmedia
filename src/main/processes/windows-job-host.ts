@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
-export type JobCpuCapGroup = 'default' | 'background-encode';
+export type JobCpuCapGroup = 'default' | 'background-encode' | 'merge-encode';
 
 /**
  * Diệt cả cây tiến trình con trên Windows (`taskkill /PID <pid> /T /F`) có giới hạn thời gian an toàn,
@@ -158,6 +158,7 @@ namespace Tubmedia {
 
     private static IntPtr hDefaultJob = IntPtr.Zero;
     private static IntPtr hEncodeJob = IntPtr.Zero;
+    private static IntPtr hMergeJob = IntPtr.Zero;
 
     private static IntPtr CreateKillOnCloseJob() {
       IntPtr hJob = CreateJobObjectW(IntPtr.Zero, null);
@@ -189,6 +190,7 @@ namespace Tubmedia {
 
       hDefaultJob = CreateKillOnCloseJob();
       hEncodeJob = CreateKillOnCloseJob();
+      hMergeJob = CreateKillOnCloseJob();
       uint cpus = GetActiveProcessorCount(0xFFFF);
       return cpus > 0 ? cpus : (uint)Environment.ProcessorCount;
     }
@@ -204,8 +206,8 @@ namespace Tubmedia {
       }
     }
 
-    public static void AssignTree(int rootPid, bool encodeGroup) {
-      IntPtr targetJob = encodeGroup ? hEncodeJob : hDefaultJob;
+    public static void AssignTree(int rootPid, string groupTag) {
+      IntPtr targetJob = groupTag == "ENCODE" ? hEncodeJob : (groupTag == "MERGE" ? hMergeJob : hDefaultJob);
       if (targetJob == IntPtr.Zero || rootPid <= 0) return;
       AssignSinglePid(targetJob, rootPid);
 
@@ -247,8 +249,8 @@ namespace Tubmedia {
       }
     }
 
-    public static void SetEncodeCpuCap(uint rateTenThousandths) {
-      if (hEncodeJob == IntPtr.Zero) return;
+    private static void SetJobCpuCap(IntPtr hJob, uint rateTenThousandths) {
+      if (hJob == IntPtr.Zero) return;
       var info = new JOBOBJECT_CPU_RATE_CONTROL_INFORMATION();
       if (rateTenThousandths > 0 && rateTenThousandths < 10000) {
         info.ControlFlags = 0x00000005; // ENABLE | HARD_CAP
@@ -261,10 +263,18 @@ namespace Tubmedia {
       IntPtr ptr = Marshal.AllocHGlobal(size);
       try {
         Marshal.StructureToPtr(info, ptr, false);
-        SetInformationJobObject(hEncodeJob, 15, ptr, (uint)size);
+        SetInformationJobObject(hJob, 15, ptr, (uint)size);
       } finally {
         Marshal.FreeHGlobal(ptr);
       }
+    }
+
+    public static void SetEncodeCpuCap(uint rateTenThousandths) {
+      SetJobCpuCap(hEncodeJob, rateTenThousandths);
+    }
+
+    public static void SetMergeCpuCap(uint rateTenThousandths) {
+      SetJobCpuCap(hMergeJob, rateTenThousandths);
     }
   }
 }
@@ -283,7 +293,7 @@ while ($true) {
   if ($cmd -eq 'ASSIGN' -and $parts.Length -ge 3) {
     $targetPid = 0
     if ([int]::TryParse($parts[1], [ref]$targetPid) -and $targetPid -gt 0) {
-      [Tubmedia.WindowsJobHostNative]::AssignTree($targetPid, ($parts[2] -eq 'ENCODE'))
+      [Tubmedia.WindowsJobHostNative]::AssignTree($targetPid, $parts[2])
     }
     $reqId = if ($parts.Length -ge 4) { $parts[3] } else { '' }
     if ($reqId) { [Console]::Out.WriteLine("OK|$reqId") } else { [Console]::Out.WriteLine('OK') }
@@ -294,6 +304,13 @@ while ($true) {
     $rate = [uint32]0
     if ([uint32]::TryParse($parts[1], [ref]$rate)) {
       [Tubmedia.WindowsJobHostNative]::SetEncodeCpuCap($rate)
+    }
+    continue
+  }
+  if ($cmd -eq 'CAP_MERGE' -and $parts.Length -ge 2) {
+    $rate = [uint32]0
+    if ([uint32]::TryParse($parts[1], [ref]$rate)) {
+      [Tubmedia.WindowsJobHostNative]::SetMergeCpuCap($rate)
     }
     continue
   }
@@ -329,6 +346,11 @@ export class WindowsJobHost {
     appLogicalCpus: 0
   };
   private appliedCapRate = 0;
+  private desiredMergeCap: { percentOfAppCpus: number | null; appLogicalCpus: number } = {
+    percentOfAppCpus: null,
+    appLogicalCpus: 0
+  };
+  private appliedMergeCapRate = 0;
   private disposed = false;
 
   public constructor(
@@ -381,6 +403,7 @@ export class WindowsJobHost {
               const parsedCpus = Number(line.slice('READY|'.length));
               this.systemLogicalCpus = Number.isFinite(parsedCpus) && parsedCpus > 0 ? parsedCpus : 0;
               this.syncEncodeCapToHost();
+              this.syncMergeCapToHost();
               finish();
               return;
             }
@@ -407,6 +430,7 @@ export class WindowsJobHost {
             this.child = null;
             this.readyPromise = null;
             this.appliedCapRate = 0;
+            this.appliedMergeCapRate = 0;
           }
           for (const ack of this.pendingAcks.values()) {
             ack();
@@ -451,7 +475,7 @@ export class WindowsJobHost {
 
       this.pendingAcks.set(reqId, complete);
       setStreamRef(this.child?.stdout, true);
-      const tag = group === 'background-encode' ? 'ENCODE' : 'DEFAULT';
+      const tag = group === 'background-encode' ? 'ENCODE' : group === 'merge-encode' ? 'MERGE' : 'DEFAULT';
       try {
         stdin.write(`ASSIGN ${pid} ${tag} ${reqId}\n`);
       } catch {
@@ -474,6 +498,20 @@ export class WindowsJobHost {
     this.syncEncodeCapToHost();
   }
 
+  /**
+   * Đặt trần cứng CPU cho toàn bộ tiến trình thuộc nhóm `merge-encode` (FFmpeg ghép, chuẩn hoá, cắt đoạn),
+   * tính theo % số luồng logic ứng dụng sử dụng (`null` hoặc `>= 100` để gỡ trần).
+   */
+  public setMergeCpuCapPercent(percentOfAppCpus: number | null, appLogicalCpus: number): void {
+    this.desiredMergeCap = { percentOfAppCpus, appLogicalCpus };
+    if (!this.enabled || this.disposed) return;
+    if (percentOfAppCpus !== null && percentOfAppCpus > 0 && percentOfAppCpus < 100 && !this.child) {
+      void this.ensureReady();
+      return;
+    }
+    this.syncMergeCapToHost();
+  }
+
   public dispose(): void {
     this.disposed = true;
     for (const ack of this.pendingAcks.values()) {
@@ -484,6 +522,7 @@ export class WindowsJobHost {
     this.child = null;
     this.readyPromise = null;
     this.appliedCapRate = 0;
+    this.appliedMergeCapRate = 0;
     if (!child) return;
     try {
       child.stdin?.write('EXIT\n');
@@ -506,13 +545,7 @@ export class WindowsJobHost {
   private syncEncodeCapToHost(): void {
     const stdin = this.child?.stdin;
     if (!stdin || stdin.destroyed || !stdin.writable) return;
-    const { percentOfAppCpus, appLogicalCpus } = this.desiredCap;
-    let rate = 0;
-    if (percentOfAppCpus !== null && Number.isFinite(percentOfAppCpus) && percentOfAppCpus > 0 && percentOfAppCpus < 100) {
-      const totalCpus = this.systemLogicalCpus > 0 ? this.systemLogicalCpus : Math.max(1, appLogicalCpus);
-      const scale = Math.min(1, Math.max(1, appLogicalCpus) / Math.max(1, totalCpus));
-      rate = Math.max(1, Math.min(9_999, Math.round(percentOfAppCpus * 100 * scale)));
-    }
+    const rate = this.computeCapRate(this.desiredCap.percentOfAppCpus, this.desiredCap.appLogicalCpus);
     if (rate === this.appliedCapRate) return;
     this.appliedCapRate = rate;
     try {
@@ -520,6 +553,28 @@ export class WindowsJobHost {
     } catch {
       // ignore
     }
+  }
+
+  private syncMergeCapToHost(): void {
+    const stdin = this.child?.stdin;
+    if (!stdin || stdin.destroyed || !stdin.writable) return;
+    const rate = this.computeCapRate(this.desiredMergeCap.percentOfAppCpus, this.desiredMergeCap.appLogicalCpus);
+    if (rate === this.appliedMergeCapRate) return;
+    this.appliedMergeCapRate = rate;
+    try {
+      stdin.write(`CAP_MERGE ${rate}\n`);
+    } catch {
+      // ignore
+    }
+  }
+
+  private computeCapRate(percentOfAppCpus: number | null, appLogicalCpus: number): number {
+    if (percentOfAppCpus === null || !Number.isFinite(percentOfAppCpus) || percentOfAppCpus <= 0 || percentOfAppCpus >= 100) {
+      return 0;
+    }
+    const totalCpus = this.systemLogicalCpus > 0 ? this.systemLogicalCpus : Math.max(1, appLogicalCpus);
+    const scale = Math.min(1, Math.max(1, appLogicalCpus) / Math.max(1, totalCpus));
+    return Math.max(1, Math.min(9_999, Math.round(percentOfAppCpus * 100 * scale)));
   }
 }
 

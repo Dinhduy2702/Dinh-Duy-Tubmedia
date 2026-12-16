@@ -739,6 +739,7 @@ tests/unit/media-duration-sanity.test.ts
 tests/unit/media-info-format.test.ts
 tests/unit/merge-checkpoint-file-name.test.ts
 tests/unit/merge-checkpoint-ownership-hotfix13.test.ts
+tests/unit/merge-cpu-cap-v183.test.ts
 tests/unit/merge-engine-aspect-ratio.test.ts
 tests/unit/merge-lane-visibility.test.ts
 tests/unit/merge-output-integrity.test.ts

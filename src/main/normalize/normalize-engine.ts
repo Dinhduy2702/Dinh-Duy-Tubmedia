@@ -261,6 +261,7 @@ export class NormalizeEngine {
           pending
         ],
         priority: resource.processPriority,
+        cpuCapGroup: 'merge-encode',
         signal,
         timeoutMs: 12 * 60 * 60 * 1000,
         stallTimeoutMs: FFMPEG_PROGRESS_STALL_TIMEOUT_MS,
@@ -638,6 +639,7 @@ export class NormalizeEngine {
           executablePath: ffmpeg.executablePath!,
           args: buildArgs(encoder),
           priority: resource.processPriority,
+          cpuCapGroup: 'merge-encode',
           signal,
           timeoutMs: 48 * 60 * 60 * 1000,
           stallTimeoutMs: FFMPEG_PROGRESS_STALL_TIMEOUT_MS,
@@ -831,6 +833,7 @@ export class NormalizeEngine {
           repaired
         ],
         priority: resource.processPriority,
+        cpuCapGroup: 'merge-encode',
         signal,
         timeoutMs: 12 * 60 * 60 * 1000,
         stallTimeoutMs: FFMPEG_PROGRESS_STALL_TIMEOUT_MS,

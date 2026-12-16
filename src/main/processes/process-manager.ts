@@ -247,6 +247,9 @@ export class ProcessManager {
   public setBackgroundEncodeCpuCap(percentOfAppCpus: number | null, appLogicalCpus: number): void {
     this.jobHost.setEncodeCpuCapPercent(percentOfAppCpus, appLogicalCpus);
   }
+  public setMergeCpuCap(percentOfAppCpus: number | null, appLogicalCpus: number): void {
+    this.jobHost.setMergeCpuCapPercent(percentOfAppCpus, appLogicalCpus);
+  }
   public count(): number {
     return this.active.size;
   }

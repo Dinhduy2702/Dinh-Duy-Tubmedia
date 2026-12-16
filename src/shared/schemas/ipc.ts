@@ -95,6 +95,7 @@ export const appSettingsSchema = z
       z.literal(6)
     ]),
     maxGlobalMergeJobs: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+    mergeCpuLimitMode: z.enum(['auto', '30', '50', '70', 'unlimited']).optional(),
     maxConcurrentDownloadLists: z
       .union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)])
       .default(0),

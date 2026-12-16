@@ -48,6 +48,7 @@ export const defaultAppSettings: AppSettings = {
   downloadLaneCount: 2,
   mergeLaneCount: 2,
   maxGlobalMergeJobs: 2,
+  mergeCpuLimitMode: 'auto',
   maxConcurrentDownloadLists: 0,
   downloadCompatibilityMode: 'source',
   /* ADAPTIVE_SETTINGS_HOTFIX8_DEFAULT */ downloadEditCopyMode: 'off',

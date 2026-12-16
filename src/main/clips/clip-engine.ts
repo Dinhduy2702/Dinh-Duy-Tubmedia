@@ -146,6 +146,7 @@ export class ClipEngine {
         executablePath: ffmpeg.executablePath,
         args,
         priority: resource.processPriority,
+        cpuCapGroup: 'merge-encode',
         signal,
         timeoutMs: 24 * 60 * 60 * 1000,
         stallTimeoutMs: FFMPEG_PROGRESS_STALL_TIMEOUT_MS,

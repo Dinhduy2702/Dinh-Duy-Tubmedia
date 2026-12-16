@@ -289,6 +289,8 @@ export interface SourceCleanupResult {
   blockedReason: string | null;
 }
 
+export type MergeCpuLimitMode = 'auto' | '30' | '50' | '70' | 'unlimited';
+
 export interface AppSettings {
   theme: 'system' | 'light' | 'dark';
   language: 'vi';
@@ -344,6 +346,8 @@ export interface AppSettings {
   downloadLaneCount: 1 | 2 | 3 | 4 | 5 | 6;
   mergeLaneCount: 1 | 2 | 3 | 4 | 5 | 6;
   maxGlobalMergeJobs: 1 | 2 | 3 | 4;
+  /** Giới hạn % CPU cứng ở tầng nhân Windows cho FFmpeg ghép/chuẩn hoá (lưu ngoài khối 'app' trong app_extra). */
+  mergeCpuLimitMode?: MergeCpuLimitMode;
   /** Lag bước 1 (2026-10-12): số danh sách tải chạy "full" cùng lúc — 0 = tự động theo máy, 1–6 = đúng số đã chọn. Lưu
    * ngoài khối 'app' (EXTRA_SETTING_KEYS) để quay lui bản cũ không hỏng. */
   maxConcurrentDownloadLists: 0 | 1 | 2 | 3 | 4 | 5 | 6;
